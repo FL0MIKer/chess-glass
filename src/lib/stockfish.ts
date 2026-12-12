@@ -1,0 +1,488 @@
+import { Chess } from 'chess.js';
+import type {
+  AnalyzedMove,
+  ChessComGame,
+  GameReport,
+  MoveCounts,
+  MoveQuality,
+  PhaseRating,
+  PieceColor,
+} from '../types';
+
+export interface EngineEval {
+  cp: number; // White perspective centipawns (capped +/- 1500)
+  mate?: number; // White perspective (+N = White mates, -N = Black mates)
+  bestMoveUci: string;
+  pvUci: string[];
+  depth: number;
+}
+
+function clamp(v: number, min: number, max: number) {
+  return Math.max(min, Math.min(max, v));
+}
+
+export function cpToWinProb(cp: number): number {
+  const c = clamp(cp, -1500, 1500);
+  return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * c)) - 1);
+}
+
+export function formatEval(cp: number, mate?: number): string {
+  if (mate !== undefined && mate !== 0) {
+    return `${mate > 0 ? '+' : '-'}M${Math.abs(mate)}`;
+  }
+  const pawns = cp / 100;
+  const rounded = Math.abs(pawns) < 0.05 ? 0 : pawns;
+  return `${rounded > 0 ? '+' : ''}${rounded.toFixed(1)}`;
+}
+
+function uciToSan(fen: string, uci: string): string {
+  if (!uci || uci.length < 4) return '';
+  try {
+    const c = new Chess(fen);
+    const mv = c.move({
+      from: uci.slice(0, 2),
+      to: uci.slice(2, 4),
+      promotion: uci.length > 4 ? (uci[4] as 'q' | 'r' | 'b' | 'n') : undefined,
+    });
+    return mv ? mv.san : uci;
+  } catch {
+    return uci;
+  }
+}
+
+function pvUciToSan(fen: string, pvUci: string[], maxMoves = 4): string {
+  try {
+    const c = new Chess(fen);
+    const out: string[] = [];
+    for (const uci of pvUci.slice(0, maxMoves)) {
+      if (uci.length < 4) break;
+      const mv = c.move({
+        from: uci.slice(0, 2),
+        to: uci.slice(2, 4),
+        promotion: uci.length > 4 ? (uci[4] as 'q' | 'r' | 'b' | 'n') : undefined,
+      });
+      if (!mv) break;
+      out.push(mv.san);
+    }
+    return out.join(' ');
+  } catch {
+    return '';
+  }
+}
+
+function materialBalance(fen: string, color: PieceColor): number {
+  const vals: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9 };
+  const board = fen.split(' ')[0];
+  let w = 0;
+  let b = 0;
+  for (const ch of board) {
+    const lo = ch.toLowerCase();
+    if (vals[lo]) {
+      if (ch === ch.toUpperCase()) w += vals[lo];
+      else b += vals[lo];
+    }
+  }
+  return color === 'w' ? w - b : b - w;
+}
+
+class StockfishEngine {
+  private worker: Worker | null = null;
+  private readyPromise: Promise<void> | null = null;
+  private currentCancel: (() => void) | null = null;
+  private messageListeners = new Set<(line: string) => void>();
+
+  private ensureWorker(): Promise<void> {
+    if (this.readyPromise) return this.readyPromise;
+
+    this.readyPromise = new Promise<void>((resolve, reject) => {
+      try {
+        const workerUrl = new URL('./stockfish/stockfish-19-lite-single.js', window.location.href);
+        const w = new Worker(workerUrl);
+        this.worker = w;
+
+        const onInitMsg = (ev: MessageEvent) => {
+          const line = typeof ev.data === 'string' ? ev.data : String(ev.data || '');
+          if (line.includes('uciok')) {
+            w.postMessage('setoption name Hash value 32');
+            w.postMessage('isready');
+          } else if (line.includes('readyok')) {
+            w.removeEventListener('message', onInitMsg);
+            w.addEventListener('message', (e) => {
+              const txt = typeof e.data === 'string' ? e.data : String(e.data || '');
+              for (const fn of this.messageListeners) fn(txt);
+            });
+            resolve();
+          }
+        };
+
+        w.addEventListener('message', onInitMsg);
+        w.addEventListener('error', (err) => {
+          this.readyPromise = null;
+          reject(new Error(`Ошибка загрузки Stockfish WASM: ${err.message || 'worker error'}`));
+        });
+
+        w.postMessage('uci');
+      } catch (err) {
+        this.readyPromise = null;
+        reject(err);
+      }
+    });
+
+    return this.readyPromise;
+  }
+
+  public stopCurrent(): void {
+    if (this.currentCancel) {
+      this.currentCancel();
+      this.currentCancel = null;
+    }
+    if (this.worker) {
+      this.worker.postMessage('stop');
+    }
+  }
+
+  public async evaluatePosition(
+    fen: string,
+    depth = 12,
+    onProgress?: (ev: EngineEval) => void
+  ): Promise<EngineEval> {
+    await this.ensureWorker();
+    this.stopCurrent();
+
+    const sideToMove = fen.split(' ')[1] === 'b' ? 'b' : 'w';
+    const flip = sideToMove === 'b' ? -1 : 1;
+
+    return new Promise<EngineEval>((resolve) => {
+      let bestCp = 0;
+      let bestMate: number | undefined;
+      let bestPv: string[] = [];
+      let reachedDepth = 0;
+      let finished = false;
+
+      const finish = (bestMoveUci: string) => {
+        if (finished) return;
+        finished = true;
+        this.messageListeners.delete(listener);
+        if (this.currentCancel === cancel) this.currentCancel = null;
+        resolve({
+          cp: clamp(bestCp, -1500, 1500),
+          mate: bestMate,
+          bestMoveUci: bestMoveUci || bestPv[0] || '',
+          pvUci: bestPv,
+          depth: reachedDepth,
+        });
+      };
+
+      const cancel = () => {
+        finish(bestPv[0] || '');
+      };
+      this.currentCancel = cancel;
+
+      const listener = (line: string) => {
+        if (line.startsWith('info ') && line.includes(' score ')) {
+          const dMatch = line.match(/\bdepth (\d+)/);
+          const d = dMatch ? parseInt(dMatch[1], 10) : 0;
+
+          const cpMatch = line.match(/\bscore cp (-?\d+)/);
+          const mateMatch = line.match(/\bscore mate (-?\d+)/);
+          const pvMatch = line.match(/\bpv (.+)$/);
+
+          if (d >= reachedDepth) {
+            reachedDepth = d;
+            if (mateMatch) {
+              const rawMate = parseInt(mateMatch[1], 10);
+              bestMate = rawMate * flip;
+              bestCp = (bestMate > 0 ? 1500 : -1500) - Math.sign(bestMate) * Math.min(20, Math.abs(bestMate)) * 10;
+            } else if (cpMatch) {
+              bestMate = undefined;
+              bestCp = parseInt(cpMatch[1], 10) * flip;
+            }
+            if (pvMatch) {
+              bestPv = pvMatch[1].trim().split(/\s+/);
+            }
+            if (onProgress && d >= 6) {
+              onProgress({
+                cp: clamp(bestCp, -1500, 1500),
+                mate: bestMate,
+                bestMoveUci: bestPv[0] || '',
+                pvUci: bestPv,
+                depth: reachedDepth,
+              });
+            }
+          }
+        } else if (line.startsWith('bestmove ')) {
+          const bm = line.split(/\s+/)[1] || '';
+          finish(bm === '(none)' ? '' : bm);
+        }
+      };
+
+      this.messageListeners.add(listener);
+      this.worker!.postMessage('ucinewgame');
+      this.worker!.postMessage(`position fen ${fen}`);
+      this.worker!.postMessage(`go depth ${depth}`);
+    });
+  }
+}
+
+export const stockfishEngine = new StockfishEngine();
+
+function emptyCounts(): MoveCounts {
+  return {
+    brilliant: 0,
+    great: 0,
+    best: 0,
+    book: 0,
+    good: 0,
+    inaccuracy: 0,
+    mistake: 0,
+    blunder: 0,
+  };
+}
+
+function buildDryLocalNote(m: Omit<AnalyzedMove, 'aiNote'>): string {
+  const bestPart =
+    m.bestMoveSan && m.bestMoveSan !== m.san ? ` Лучше было ${m.bestMoveSan}.` : '';
+  switch (m.quality) {
+    case 'brilliant':
+      return `Сильная тактическая идея ${m.san} с перехватом инициативы (${formatEval(m.evalAfter, m.mateAfter)}).`;
+    case 'great':
+      return `Точный единственный ход ${m.san}, удерживающий ключевой перевес.`;
+    case 'book':
+      return `Теоретический дебютный ход ${m.san}. Позиция в рамках равенства.`;
+    case 'best':
+      return `Лучший выбор движка (${m.san}).${m.pvSan ? ` Основная линия: ${m.pvSan}.` : ''}`;
+    case 'good':
+      return `Крепкий ход ${m.san}, сохраняет структуру.${bestPart}`;
+    case 'inaccuracy':
+      return `Неточность: потеря ${(m.cpLoss / 100).toFixed(1)} пешки.${bestPart}`;
+    case 'mistake':
+      return `Ошибка: оценка просела до ${formatEval(m.evalAfter, m.mateAfter)}.${bestPart}`;
+    case 'blunder':
+      return `Грубый зевок: резкая потеря преимущества (${formatEval(m.evalAfter, m.mateAfter)}).${bestPart}`;
+  }
+}
+
+function estimateGameElo(baseRating: number, accuracy: number): number {
+  const anchor = baseRating > 400 ? baseRating : 1200;
+  // Smooth Chess.com-style calibration around player rating
+  const delta = Math.round((accuracy - 75) * 14);
+  const raw = anchor + delta;
+  return Math.round(clamp(raw, 400, 2950) / 10) * 10;
+}
+
+function phaseGrade(moves: AnalyzedMove[]): 'good' | 'ok' | 'weak' {
+  if (moves.length === 0) return 'ok';
+  const avg = moves.reduce((s, m) => s + m.moveAccuracy, 0) / moves.length;
+  const blunders = moves.filter((m) => m.quality === 'blunder').length;
+  if (blunders >= 2 || avg < 66) return 'weak';
+  if (avg >= 82 && blunders === 0) return 'good';
+  return 'ok';
+}
+
+export async function analyzeGameWithStockfish(
+  game: ChessComGame,
+  depth = 12,
+  onProgress?: (current: number, total: number) => void,
+  signal?: { aborted: boolean }
+): Promise<GameReport> {
+  const chess = new Chess();
+  chess.loadPgn(game.pgn);
+  const history = chess.history({ verbose: true });
+
+  // Rebuild FEN chain from start
+  const replay = new Chess();
+  const fens: string[] = [replay.fen()];
+  for (const h of history) {
+    replay.move(h);
+    fens.push(replay.fen());
+  }
+
+  // Evaluate each position (startpos + after each move)
+  const evals: EngineEval[] = [];
+  const total = fens.length;
+
+  for (let i = 0; i < total; i++) {
+    if (signal?.aborted) {
+      stockfishEngine.stopCurrent();
+      throw new Error('Анализ отменён');
+    }
+
+    // Fast path for terminal positions (checkmate/stalemate)
+    const cCheck = new Chess(fens[i]);
+    if (cCheck.isCheckmate()) {
+      const loser = cCheck.turn();
+      const mateScore = loser === 'w' ? -1500 : 1500;
+      evals.push({
+        cp: mateScore,
+        mate: loser === 'w' ? -1 : 1,
+        bestMoveUci: '',
+        pvUci: [],
+        depth,
+      });
+    } else if (cCheck.isDraw()) {
+      evals.push({ cp: 0, bestMoveUci: '', pvUci: [], depth });
+    } else if (i === 0) {
+      evals.push({ cp: 20, bestMoveUci: 'e2e4', pvUci: ['e2e4'], depth });
+    } else {
+      const ev = await stockfishEngine.evaluatePosition(fens[i], depth);
+      evals.push(ev);
+    }
+
+    onProgress?.(i + 1, total);
+  }
+
+  const whiteCounts = emptyCounts();
+  const blackCounts = emptyCounts();
+  const analyzedMoves: AnalyzedMove[] = [];
+
+  for (let i = 0; i < history.length; i++) {
+    const h = history[i];
+    const ply = i + 1;
+    const color: PieceColor = h.color;
+    const evBefore = evals[i];
+    const evAfter = evals[i + 1];
+
+    const whiteWpBefore = cpToWinProb(evBefore.cp);
+    const whiteWpAfter = cpToWinProb(evAfter.cp);
+    const winProbBefore = color === 'w' ? whiteWpBefore : 100 - whiteWpBefore;
+    const winProbAfter = color === 'w' ? whiteWpAfter : 100 - whiteWpAfter;
+    const wpDrop = Math.max(0, winProbBefore - winProbAfter);
+
+    const cpBeforeSide = color === 'w' ? evBefore.cp : -evBefore.cp;
+    const cpAfterSide = color === 'w' ? evAfter.cp : -evAfter.cp;
+    const cpLoss = Math.max(0, cpBeforeSide - cpAfterSide);
+
+    const moveAccuracy = clamp(103.1668 * Math.exp(-0.04354 * wpDrop) - 3.1669, 0, 100);
+
+    const uci = `${h.from}${h.to}${h.promotion || ''}`;
+    const isBestUci = uci === evBefore.bestMoveUci;
+
+    const matBefore = materialBalance(fens[i], color);
+    const matAfter = materialBalance(fens[i + 1], color);
+
+    let quality: MoveQuality;
+    if (ply <= 8 && wpDrop <= 2.8) {
+      quality = 'book';
+    } else if (
+      (isBestUci || wpDrop <= 1.2) &&
+      matAfter < matBefore &&
+      cpAfterSide >= 120 &&
+      ply > 8
+    ) {
+      quality = 'brilliant';
+    } else if (isBestUci && wpDrop <= 0.5 && Math.abs(cpAfterSide - cpBeforeSide) >= 120 && ply > 10) {
+      quality = 'great';
+    } else if (isBestUci || wpDrop <= 2.0) {
+      quality = 'best';
+    } else if (wpDrop <= 5.5) {
+      quality = 'good';
+    } else if (wpDrop <= 11.5) {
+      quality = 'inaccuracy';
+    } else if (wpDrop <= 21.0) {
+      quality = 'mistake';
+    } else {
+      quality = 'blunder';
+    }
+
+    if (color === 'w') whiteCounts[quality]++;
+    else blackCounts[quality]++;
+
+    const bestMoveSan = uciToSan(fens[i], evBefore.bestMoveUci);
+    const pvSan = pvUciToSan(fens[i], evBefore.pvUci, 4);
+
+    const isKeyMoment =
+      quality === 'blunder' ||
+      quality === 'brilliant' ||
+      quality === 'great' ||
+      (quality === 'mistake' && wpDrop >= 14);
+
+    const baseMove: Omit<AnalyzedMove, 'aiNote'> = {
+      ply,
+      moveNumber: Math.floor(i / 2) + 1,
+      color,
+      san: h.san,
+      uci,
+      from: h.from,
+      to: h.to,
+      fenBefore: fens[i],
+      fenAfter: fens[i + 1],
+      evalBefore: evBefore.cp,
+      evalAfter: evAfter.cp,
+      mateAfter: evAfter.mate,
+      bestMoveUci: evBefore.bestMoveUci,
+      bestMoveSan,
+      pvSan,
+      cpLoss,
+      winProbBefore,
+      winProbAfter,
+      moveAccuracy: Math.round(moveAccuracy * 10) / 10,
+      quality,
+      isKeyMoment,
+    };
+
+    analyzedMoves.push({
+      ...baseMove,
+      aiNote: buildDryLocalNote(baseMove),
+    });
+  }
+
+  const wMoves = analyzedMoves.filter((m) => m.color === 'w');
+  const bMoves = analyzedMoves.filter((m) => m.color === 'b');
+
+  const whiteAccuracy =
+    wMoves.length > 0
+      ? Math.round((wMoves.reduce((s, m) => s + m.moveAccuracy, 0) / wMoves.length) * 10) / 10
+      : 100;
+  const blackAccuracy =
+    bMoves.length > 0
+      ? Math.round((bMoves.reduce((s, m) => s + m.moveAccuracy, 0) / bMoves.length) * 10) / 10
+      : 100;
+
+  const userMoves = game.userColor === 'w' ? wMoves : bMoves;
+  const userPhases: PhaseRating = {
+    opening: phaseGrade(userMoves.filter((m) => m.moveNumber <= 10)),
+    middlegame: phaseGrade(userMoves.filter((m) => m.moveNumber > 10 && m.moveNumber <= 28)),
+    endgame: phaseGrade(userMoves.filter((m) => m.moveNumber > 28)),
+  };
+
+  // Pick up to 8 sharpest key moments
+  let keyMomentPlies = analyzedMoves.filter((m) => m.isKeyMoment).map((m) => m.ply);
+  if (keyMomentPlies.length === 0 && analyzedMoves.length > 0) {
+    // Fallback to top 3 largest wp swings
+    keyMomentPlies = [...analyzedMoves]
+      .sort((a, b) => b.cpLoss - a.cpLoss)
+      .slice(0, 3)
+      .map((m) => m.ply)
+      .sort((a, b) => a - b);
+  } else if (keyMomentPlies.length > 10) {
+    // Prioritize blunders, brilliants, greats, then biggest mistakes
+    const priority = (q: MoveQuality) =>
+      q === 'brilliant' ? 4 : q === 'blunder' ? 3 : q === 'great' ? 2 : 1;
+    keyMomentPlies = analyzedMoves
+      .filter((m) => m.isKeyMoment)
+      .sort((a, b) => priority(b.quality) - priority(a.quality) || b.cpLoss - a.cpLoss)
+      .slice(0, 10)
+      .map((m) => m.ply)
+      .sort((a, b) => a - b);
+  }
+
+  const whiteRating = game.userColor === 'w' ? game.userRating : game.opponentRating;
+  const blackRating = game.userColor === 'b' ? game.userRating : game.opponentRating;
+
+  return {
+    gameId: game.id,
+    analyzedAt: Date.now(),
+    depth,
+    whiteAccuracy,
+    blackAccuracy,
+    userAccuracy: game.userColor === 'w' ? whiteAccuracy : blackAccuracy,
+    opponentAccuracy: game.userColor === 'w' ? blackAccuracy : whiteAccuracy,
+    whiteEstimatedElo: estimateGameElo(whiteRating, whiteAccuracy),
+    blackEstimatedElo: estimateGameElo(blackRating, blackAccuracy),
+    whiteCounts,
+    blackCounts,
+    userPhases,
+    moves: analyzedMoves,
+    keyMomentPlies,
+  };
+}
