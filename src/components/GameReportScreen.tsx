@@ -1,12 +1,13 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess, type Square } from 'chess.js';
 import type { AppSettings, ChessComGame, GameReport, PieceColor } from '../types';
 import { saveReport } from '../lib/db';
 import { generateLevel1BatchNotes } from '../lib/gemini';
-import { playChessSound } from '../lib/sound';
+import { playChessSound, preloadChessSounds } from '../lib/sound';
 import {
   analyzeGameWithStockfish,
   cpToWinProb,
+  CURRENT_REPORT_VERSION,
   formatEval,
   stockfishEngine,
 } from '../lib/stockfish';
@@ -59,7 +60,12 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
   activeSheet,
   onSetActiveSheet,
 }) => {
-  // Immediately parse PGN locally so board is usable at 0ms even while Stockfish scans
+  // Ignore old uncalibrated v1 reports so they automatically re-run cleanly
+  const validExisting =
+    existingReport && (existingReport.reportVersion || 0) >= CURRENT_REPORT_VERSION
+      ? existingReport
+      : null;
+
   const { startFen, plies } = useMemo(() => {
     const c = new Chess();
     try {
@@ -90,16 +96,18 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
     return { startFen: sFen, plies: list };
   }, [game.pgn]);
 
-  const [report, setReport] = useState<GameReport | null>(existingReport);
+  const [report, setReport] = useState<GameReport | null>(validExisting);
   const [analyzing, setAnalyzing] = useState(false);
   const [scanProgress, setScanProgress] = useState<{ done: number; total: number } | null>(null);
-  const [currentPly, setCurrentPly] = useState<number>(() => {
-    if (existingReport && existingReport.keyMomentPlies.length > 0) {
-      return existingReport.keyMomentPlies[0];
-    }
-    return Math.min(plies.length, 1);
-  });
+  const [currentPly, setCurrentPly] = useState<number>(0);
   const [orientation, setOrientation] = useState<PieceColor>(game.userColor);
+
+  // Fast-forward piece-cascade animation state
+  const [isCascading, setIsCascading] = useState(false);
+  const [boardAnimMs, setBoardAnimMs] = useState(210);
+  const cascadeTimerRef = useRef<number | null>(null);
+  const currentPlyRef = useRef(0);
+  currentPlyRef.current = currentPly;
 
   // Sandbox exploration state
   const [sandboxFen, setSandboxFen] = useState<string | null>(null);
@@ -117,14 +125,120 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
 
   const aiTriggeredRef = useRef(false);
 
-  // Sync incoming cached report if updated externally
-  useEffect(() => {
-    if (existingReport) setReport(existingReport);
-  }, [existingReport]);
+  const cancelCascade = useCallback(() => {
+    if (cascadeTimerRef.current !== null) {
+      window.clearTimeout(cascadeTimerRef.current);
+      cascadeTimerRef.current = null;
+    }
+    setIsCascading(false);
+    setBoardAnimMs(210);
+  }, []);
 
-  // Run Stage-1 Stockfish WASM scan if report not cached yet
+  const playSoundForMove = useCallback(
+    (
+      opts: { captured?: boolean; isCastle?: boolean; isCheck?: boolean },
+      soft = false
+    ) => {
+      if (opts.isCheck) playChessSound('check', { soft });
+      else if (opts.isCastle) playChessSound('castle', { soft });
+      else if (opts.captured) playChessSound('capture', { soft });
+      else playChessSound('move', { soft });
+    },
+    []
+  );
+
+  /**
+   * Smoothly animate piece-by-piece across intermediate plies when jumping to a key move!
+   * Single ply -> crisp 210ms glide.
+   * Multi-ply jump -> rapid-fire ~85ms wooden glide cascade right into the key moment.
+   */
+  const animateToPly = useCallback(
+    (targetPlyRaw: number, opts?: { instant?: boolean }) => {
+      cancelCascade();
+      const target = Math.max(0, Math.min(plies.length, targetPlyRaw));
+      setSandboxFen(null);
+      setSandboxLast(null);
+      setSelectedSquare(null);
+
+      const start = currentPlyRef.current;
+      const diff = target - start;
+      if (diff === 0) return;
+
+      if (opts?.instant || Math.abs(diff) === 1) {
+        setBoardAnimMs(210);
+        setCurrentPly(target);
+        if (target > 0) {
+          const p = plies[target - 1];
+          if (p) playSoundForMove(p, false);
+        } else {
+          playChessSound('move');
+        }
+        return;
+      }
+
+      // Multi-move fast glide cascade (cap max animated steps to 10 so even 40-ply jumps feel snappy)
+      const dir = diff > 0 ? 1 : -1;
+      const absDiff = Math.abs(diff);
+      const maxSteps = 10;
+      let cursor = absDiff > maxSteps ? target - dir * maxSteps : start;
+
+      if (cursor !== start) {
+        setBoardAnimMs(90);
+        setCurrentPly(cursor);
+      }
+
+      const stepsRemaining = Math.abs(target - cursor);
+      const stepDelay = Math.max(76, Math.min(115, Math.round(620 / Math.max(1, stepsRemaining))));
+      setIsCascading(true);
+      setBoardAnimMs(Math.max(72, stepDelay - 8));
+
+      const tick = () => {
+        cursor += dir;
+        const isLast = cursor === target;
+
+        if (isLast) {
+          setBoardAnimMs(210);
+          setIsCascading(false);
+          cascadeTimerRef.current = null;
+        }
+
+        setCurrentPly(cursor);
+        if (cursor > 0) {
+          const p = plies[cursor - 1];
+          if (p) playSoundForMove(p, !isLast);
+        }
+
+        if (!isLast) {
+          cascadeTimerRef.current = window.setTimeout(tick, stepDelay);
+        }
+      };
+
+      cascadeTimerRef.current = window.setTimeout(tick, cursor !== start ? 70 : 16);
+    },
+    [cancelCascade, plies, playSoundForMove]
+  );
+
+  // Preload acoustic wooden sounds on mount
   useEffect(() => {
-    if (existingReport) return;
+    preloadChessSounds();
+    return () => cancelCascade();
+  }, [cancelCascade]);
+
+  // If valid report already exists on mount, smoothly glide right into its first key moment!
+  const initialGlideDoneRef = useRef(false);
+  useEffect(() => {
+    if (validExisting && !initialGlideDoneRef.current) {
+      initialGlideDoneRef.current = true;
+      setReport(validExisting);
+      const firstKey = validExisting.keyMomentPlies[0] ?? Math.min(plies.length, 1);
+      const t = window.setTimeout(() => animateToPly(firstKey), 140);
+      return () => window.clearTimeout(t);
+    }
+  }, [validExisting, plies.length, animateToPly]);
+
+  // Run Stage-1 Stockfish 19 WASM scan if report missing or stale v1
+  useEffect(() => {
+    if (validExisting) return;
     const signal = { aborted: false };
     setAnalyzing(true);
     setScanProgress({ done: 0, total: plies.length + 1 });
@@ -144,8 +258,8 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
         onReportReady(rep);
         setAnalyzing(false);
         setScanProgress(null);
-        if (rep.keyMomentPlies.length > 0) {
-          setCurrentPly(rep.keyMomentPlies[0]);
+        if (rep.keyMomentPlies.length > 0 && currentPlyRef.current === 0) {
+          animateToPly(rep.keyMomentPlies[0]);
         }
       })
       .catch(() => {
@@ -182,9 +296,7 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
         setReport(updated);
         onReportReady(updated);
       })
-      .catch(() => {
-        // Keep deterministic local dry notes silently
-      });
+      .catch(() => {});
   }, [report?.gameId, report?.aiBatchDone]);
 
   const currentAnalyzed = useMemo(
@@ -195,9 +307,9 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
   const currentParsed = currentPly > 0 ? plies[currentPly - 1] || null : null;
   const activeFen = sandboxFen || currentParsed?.fen || startFen;
 
-  // Stage-2 Live Stockfish Deepening (up to depth 18) when idle on a move or in Sandbox!
+  // Stage-2 Live Stockfish Deepening (depth 18) when paused on a move or in Sandbox
   useEffect(() => {
-    if (analyzing) return;
+    if (analyzing || isCascading) return;
     setLiveEval(null);
     let cancelled = false;
 
@@ -228,14 +340,14 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
           });
         })
         .catch(() => {});
-    }, 180);
+    }, 220);
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
       stockfishEngine.stopCurrent();
     };
-  }, [activeFen, analyzing]);
+  }, [activeFen, analyzing, isCascading]);
 
   // Compute legal targets for selected piece
   const legalTargets = useMemo(() => {
@@ -249,24 +361,18 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
     }
   }, [activeFen, selectedSquare]);
 
-  const playSoundForMove = (opts: { captured?: boolean; isCastle?: boolean; isCheck?: boolean }) => {
-    if (opts.isCheck) playChessSound('check');
-    else if (opts.isCastle) playChessSound('castle');
-    else if (opts.captured) playChessSound('capture');
-    else playChessSound('move');
-  };
-
   const handleSquareClick = (sq: string) => {
+    cancelCascade();
     try {
       const c = new Chess(activeFen);
       if (selectedSquare && selectedSquare !== sq) {
-        // Attempt legal move in sandbox mode
         const mv = c.move({
           from: selectedSquare,
           to: sq,
           promotion: 'q',
         });
         if (mv) {
+          setBoardAnimMs(200);
           setSandboxFen(c.fen());
           setSandboxLast([mv.from, mv.to]);
           setSelectedSquare(null);
@@ -291,24 +397,12 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
   };
 
   const exitSandbox = () => {
+    cancelCascade();
+    setBoardAnimMs(210);
     setSandboxFen(null);
     setSandboxLast(null);
     setSelectedSquare(null);
     playChessSound('move');
-  };
-
-  const jumpToPly = (targetPly: number) => {
-    const clamped = Math.max(0, Math.min(plies.length, targetPly));
-    setSandboxFen(null);
-    setSandboxLast(null);
-    setSelectedSquare(null);
-    setCurrentPly(clamped);
-    if (clamped > 0) {
-      const p = plies[clamped - 1];
-      if (p) playSoundForMove(p);
-    } else {
-      playChessSound('move');
-    }
   };
 
   const stepPly = (delta: number) => {
@@ -316,7 +410,7 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
       exitSandbox();
       return;
     }
-    jumpToPly(currentPly + delta);
+    animateToPly(currentPly + delta);
   };
 
   const jumpNextKeyMoment = () => {
@@ -325,7 +419,7 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
       return;
     }
     const next = report.keyMomentPlies.find((p) => p > currentPly);
-    jumpToPly(next !== undefined ? next : report.keyMomentPlies[0]);
+    animateToPly(next !== undefined ? next : report.keyMomentPlies[0]);
   };
 
   // Keyboard arrows on desktop
@@ -339,19 +433,18 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [currentPly, sandboxFen, activeSheet]);
 
-  // Derived visual telemetry
   const displayCp =
     sandboxFen && liveEval
       ? liveEval.cp
-      : liveEval
+      : !isCascading && liveEval
         ? liveEval.cp
         : currentAnalyzed
           ? currentAnalyzed.evalAfter
-          : 20;
+          : 28;
   const displayMate =
     sandboxFen && liveEval
       ? liveEval.mate
-      : liveEval
+      : !isCascading && liveEval
         ? liveEval.mate
         : currentAnalyzed?.mateAfter;
 
@@ -359,8 +452,8 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
   const evalBarHeight = orientation === 'w' ? whiteBarPct : 100 - whiteBarPct;
   const evalText = formatEval(displayCp, displayMate);
 
-  // Arrow: show missed best move arrow on inaccuracies/mistakes/blunders, or live engine suggestion in sandbox
   const boardArrow: [string, string] | null = useMemo(() => {
+    if (isCascading) return null;
     if (sandboxFen) {
       if (liveEval?.bestUci && liveEval.bestUci.length >= 4) {
         return [liveEval.bestUci.slice(0, 2), liveEval.bestUci.slice(2, 4)];
@@ -375,7 +468,7 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
       return [currentAnalyzed.bestMoveUci.slice(0, 2), currentAnalyzed.bestMoveUci.slice(2, 4)];
     }
     return null;
-  }, [sandboxFen, liveEval, currentAnalyzed]);
+  }, [isCascading, sandboxFen, liveEval, currentAnalyzed]);
 
   const topColor: PieceColor = orientation === 'w' ? 'b' : 'w';
   const bottomColor: PieceColor = orientation;
@@ -390,9 +483,11 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
   const moveMeta = currentAnalyzed ? qualityMeta(currentAnalyzed.quality) : null;
   const isBlunderMove =
     !sandboxFen &&
-    Boolean(currentAnalyzed && (currentAnalyzed.quality === 'blunder' || currentAnalyzed.quality === 'mistake'));
+    Boolean(
+      currentAnalyzed &&
+        (currentAnalyzed.quality === 'blunder' || currentAnalyzed.quality === 'mistake')
+    );
 
-  // Scrubber timeline dots (downsample cleanly to <= 24 bars while preserving key moments)
   const timelineSlots = useMemo(() => {
     if (!report || report.moves.length === 0) return [];
     const total = report.moves.length;
@@ -412,12 +507,15 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
 
   return (
     <div className="h-dvh w-full flex flex-col justify-between overflow-hidden px-4 pt-safe pb-safe relative z-10 view-enter">
-      {/* 1. Compact Header — Strictly NO Sound Icon (kept clean per user preference) */}
+      {/* 1. Ultra-Clean Header (NO Sound Icon) */}
       <header className="flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
-            onClick={onBack}
+            onClick={() => {
+              cancelCascade();
+              onBack();
+            }}
             className="w-9 h-9 rounded-full lg-btn-glass flex items-center justify-center shrink-0"
             title="Назад к партиям"
           >
@@ -434,7 +532,6 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          {/* Accuracy Pill -> opens Stats Sheet */}
           <button
             type="button"
             onClick={() => onSetActiveSheet('stats')}
@@ -447,7 +544,9 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
                 background: report
                   ? report.userAccuracy >= 80
                     ? 'var(--ok)'
-                    : 'var(--warn)'
+                    : report.userAccuracy >= 65
+                      ? 'var(--warn)'
+                      : 'var(--err)'
                   : 'var(--ac)',
               }}
             />
@@ -460,7 +559,6 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
             </span>
           </button>
 
-          {/* Circular Glass AI Coach Button (Level-2 Game Sheet) */}
           <button
             type="button"
             onClick={() => onSetActiveSheet('ai')}
@@ -485,9 +583,8 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
         </div>
       )}
 
-      {/* 2. Center Stage: Players + Vertical Eval Bar + Pure Graphite Board */}
+      {/* 2. Center Stage: Players + Vertical Eval Bar + Animated Graphite Board */}
       <div className="space-y-1.5 shrink-0 my-auto py-1">
-        {/* Top Player Row */}
         <div className="flex items-center justify-between px-0.5 text-xs">
           <div className="flex items-center gap-2 min-w-0">
             <span
@@ -518,7 +615,6 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
           )}
         </div>
 
-        {/* Vertical Eval Bar + Board */}
         <div className="flex items-stretch gap-2">
           <div className="w-2 rounded-full overflow-hidden flex flex-col justify-end relative shrink-0 bg-[#161922] border border-white/[0.07]">
             <div
@@ -552,12 +648,12 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
               arrow={boardArrow}
               selectedSquare={selectedSquare}
               legalTargets={legalTargets}
+              animationMs={boardAnimMs}
               onSquareClick={handleSquareClick}
             />
           </div>
         </div>
 
-        {/* Bottom Player Row + Live Stockfish Eval Pill */}
         <div className="flex items-center justify-between px-0.5 text-xs">
           <div className="flex items-center gap-2 min-w-0">
             <span
@@ -575,7 +671,7 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
 
           <div className="flex items-center gap-2 shrink-0">
             <span className="text-[11px] tnums text-[#6c7382]">
-              SF19 · d{liveEval?.depth || report?.depth || 12}
+              SF19 · d{(!isCascading && liveEval?.depth) || report?.depth || 12}
             </span>
             <span className="tnums px-2.5 py-0.5 rounded-full text-xs font-medium bg-ac-soft text-ac border border-ac">
               {evalText}
@@ -628,10 +724,9 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
               ? currentAnalyzed.aiNote
               : analyzing
                 ? 'Stockfish 19 разбирает партию — можно уже листать ходы или двигать фигуры на доске.'
-                : 'Выбери ход стрелками или нажми «Ключевой ход», чтобы перейти к переломному моменту.'}
+                : 'Нажми «Ключевой ход», чтобы быстро прокрутить партию прямо до решающего момента.'}
         </p>
 
-        {/* Compact Timeline Scrubber */}
         {timelineSlots.length > 0 && (
           <div className="flex items-center gap-[3px] pt-0.5">
             {timelineSlots.map((slot) => {
@@ -640,7 +735,7 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
                 <button
                   key={slot.ply}
                   type="button"
-                  onClick={() => jumpToPly(slot.ply)}
+                  onClick={() => animateToPly(slot.ply)}
                   className="flex-1 h-1.5 rounded-full transition-all"
                   style={{
                     background: active
@@ -707,7 +802,7 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
         report={report}
         currentPly={currentPly}
         onClose={() => onSetActiveSheet('none')}
-        onJumpToPly={jumpToPly}
+        onJumpToPly={(ply) => animateToPly(ply)}
         onFlipBoard={() => setOrientation((o) => (o === 'w' ? 'b' : 'w'))}
       />
 

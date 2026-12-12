@@ -76,6 +76,7 @@ export interface PhaseRating {
 
 export interface GameReport {
   gameId: string;
+  reportVersion?: number;
   analyzedAt: number;
   depth: number;
   whiteAccuracy: number;

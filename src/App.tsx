@@ -24,8 +24,12 @@ import {
   saveSettings,
 } from './lib/db';
 import { synthesizeCoachMemory } from './lib/gemini';
-import { setSoundEnabled } from './lib/sound';
-import { analyzeGameWithStockfish, stockfishEngine } from './lib/stockfish';
+import { setSoundEnabled, preloadChessSounds } from './lib/sound';
+import {
+  analyzeGameWithStockfish,
+  CURRENT_REPORT_VERSION,
+  stockfishEngine,
+} from './lib/stockfish';
 import { CoachTab } from './components/CoachTab';
 import { FloatingDock, type MainTab } from './components/FloatingDock';
 import { GameReportScreen } from './components/GameReportScreen';
@@ -107,8 +111,16 @@ export const App: React.FC = () => {
     ]);
     setSettings(s);
     setSoundEnabled(s.soundEnabled);
+    preloadChessSounds();
     setGames(g);
-    setReports(r);
+    // Filter out any old uncalibrated v1 cached reports so they re-analyze accurately
+    const freshReports: Record<string, GameReport> = {};
+    for (const [id, rep] of Object.entries(r)) {
+      if ((rep.reportVersion || 0) >= CURRENT_REPORT_VERSION) {
+        freshReports[id] = rep;
+      }
+    }
+    setReports(freshReports);
     setCoachMemory(m);
     setCustomDrills(cd);
     setDrillProgress(dp);

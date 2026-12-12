@@ -9,6 +9,8 @@ import type {
   PieceColor,
 } from '../types';
 
+export const CURRENT_REPORT_VERSION = 2;
+
 export interface EngineEval {
   cp: number; // White perspective centipawns (capped +/- 1500)
   mate?: number; // White perspective (+N = White mates, -N = Black mates)
@@ -85,18 +87,25 @@ function materialBalance(fen: string, color: PieceColor): number {
   return color === 'w' ? w - b : b - w;
 }
 
+/**
+ * Strictly serialized UCI Stockfish 19 WASM manager.
+ * Prevents stale `bestmove` / `stop` race conditions by synchronizing every command
+ * through an explicit queue + `isready`/`readyok` barrier and ignoring aspiration bounds.
+ */
 class StockfishEngine {
   private worker: Worker | null = null;
   private readyPromise: Promise<void> | null = null;
-  private currentCancel: (() => void) | null = null;
   private messageListeners = new Set<(line: string) => void>();
+  private queue: Promise<void> = Promise.resolve();
+  private isSearching = false;
+  private activeAbort: (() => void) | null = null;
 
   private ensureWorker(): Promise<void> {
     if (this.readyPromise) return this.readyPromise;
 
     this.readyPromise = new Promise<void>((resolve, reject) => {
       try {
-        const workerUrl = new URL('./stockfish/stockfish-19-lite-single.js', window.location.href);
+        const workerUrl = new URL('stockfish/stockfish-19-lite-single.js', document.baseURI);
         const w = new Worker(workerUrl);
         this.worker = w;
 
@@ -131,96 +140,147 @@ class StockfishEngine {
     return this.readyPromise;
   }
 
+  private waitForToken(token: string): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const listener = (line: string) => {
+        if (line.includes(token)) {
+          this.messageListeners.delete(listener);
+          resolve();
+        }
+      };
+      this.messageListeners.add(listener);
+    });
+  }
+
+  private async syncReady(): Promise<void> {
+    await this.ensureWorker();
+    const p = this.waitForToken('readyok');
+    this.worker!.postMessage('isready');
+    await p;
+  }
+
   public stopCurrent(): void {
-    if (this.currentCancel) {
-      this.currentCancel();
-      this.currentCancel = null;
-    }
-    if (this.worker) {
-      this.worker.postMessage('stop');
+    if (this.activeAbort) {
+      this.activeAbort();
+      this.activeAbort = null;
     }
   }
 
-  public async evaluatePosition(
+  public newGame(): Promise<void> {
+    this.stopCurrent();
+    const task = this.queue.then(async () => {
+      await this.ensureWorker();
+      this.worker!.postMessage('ucinewgame');
+      await this.syncReady();
+    });
+    this.queue = task.catch(() => {});
+    return task;
+  }
+
+  public evaluatePosition(
     fen: string,
     depth = 12,
     onProgress?: (ev: EngineEval) => void
   ): Promise<EngineEval> {
-    await this.ensureWorker();
     this.stopCurrent();
 
-    const sideToMove = fen.split(' ')[1] === 'b' ? 'b' : 'w';
-    const flip = sideToMove === 'b' ? -1 : 1;
+    const task = this.queue.then(async (): Promise<EngineEval> => {
+      await this.ensureWorker();
+      await this.syncReady();
 
-    return new Promise<EngineEval>((resolve) => {
-      let bestCp = 0;
-      let bestMate: number | undefined;
-      let bestPv: string[] = [];
-      let reachedDepth = 0;
-      let finished = false;
+      const sideToMove = fen.split(' ')[1] === 'b' ? 'b' : 'w';
+      const flip = sideToMove === 'b' ? -1 : 1;
 
-      const finish = (bestMoveUci: string) => {
-        if (finished) return;
-        finished = true;
-        this.messageListeners.delete(listener);
-        if (this.currentCancel === cancel) this.currentCancel = null;
-        resolve({
-          cp: clamp(bestCp, -1500, 1500),
-          mate: bestMate,
-          bestMoveUci: bestMoveUci || bestPv[0] || '',
-          pvUci: bestPv,
-          depth: reachedDepth,
-        });
-      };
+      return new Promise<EngineEval>((resolve) => {
+        let bestCp = 0;
+        let bestMate: number | undefined;
+        let bestPv: string[] = [];
+        let reachedDepth = 0;
+        let resolved = false;
+        let stopRequested = false;
 
-      const cancel = () => {
-        finish(bestPv[0] || '');
-      };
-      this.currentCancel = cancel;
+        const cleanupAndResolve = (bestMoveUci: string) => {
+          if (resolved) return;
+          resolved = true;
+          this.isSearching = false;
+          this.messageListeners.delete(listener);
+          if (this.activeAbort === abortFn) this.activeAbort = null;
+          resolve({
+            cp: clamp(bestCp, -1500, 1500),
+            mate: bestMate,
+            bestMoveUci: bestMoveUci || bestPv[0] || '',
+            pvUci: bestPv,
+            depth: reachedDepth,
+          });
+        };
 
-      const listener = (line: string) => {
-        if (line.startsWith('info ') && line.includes(' score ')) {
-          const dMatch = line.match(/\bdepth (\d+)/);
-          const d = dMatch ? parseInt(dMatch[1], 10) : 0;
-
-          const cpMatch = line.match(/\bscore cp (-?\d+)/);
-          const mateMatch = line.match(/\bscore mate (-?\d+)/);
-          const pvMatch = line.match(/\bpv (.+)$/);
-
-          if (d >= reachedDepth) {
-            reachedDepth = d;
-            if (mateMatch) {
-              const rawMate = parseInt(mateMatch[1], 10);
-              bestMate = rawMate * flip;
-              bestCp = (bestMate > 0 ? 1500 : -1500) - Math.sign(bestMate) * Math.min(20, Math.abs(bestMate)) * 10;
-            } else if (cpMatch) {
-              bestMate = undefined;
-              bestCp = parseInt(cpMatch[1], 10) * flip;
-            }
-            if (pvMatch) {
-              bestPv = pvMatch[1].trim().split(/\s+/);
-            }
-            if (onProgress && d >= 6) {
-              onProgress({
-                cp: clamp(bestCp, -1500, 1500),
-                mate: bestMate,
-                bestMoveUci: bestPv[0] || '',
-                pvUci: bestPv,
-                depth: reachedDepth,
-              });
-            }
+        const abortFn = () => {
+          if (resolved || stopRequested) return;
+          stopRequested = true;
+          if (this.worker && this.isSearching) {
+            this.worker.postMessage('stop');
+          } else {
+            cleanupAndResolve(bestPv[0] || '');
           }
-        } else if (line.startsWith('bestmove ')) {
-          const bm = line.split(/\s+/)[1] || '';
-          finish(bm === '(none)' ? '' : bm);
-        }
-      };
+        };
 
-      this.messageListeners.add(listener);
-      this.worker!.postMessage('ucinewgame');
-      this.worker!.postMessage(`position fen ${fen}`);
-      this.worker!.postMessage(`go depth ${depth}`);
+        const listener = (line: string) => {
+          if (
+            line.startsWith('info ') &&
+            line.includes(' score ') &&
+            !line.includes('upperbound') &&
+            !line.includes('lowerbound')
+          ) {
+            const dMatch = line.match(/\bdepth (\d+)/);
+            const d = dMatch ? parseInt(dMatch[1], 10) : 0;
+            const cpMatch = line.match(/\bscore cp (-?\d+)/);
+            const mateMatch = line.match(/\bscore mate (-?\d+)/);
+            const pvMatch = line.match(/\bpv (.+)$/);
+
+            if (d >= reachedDepth) {
+              reachedDepth = d;
+              if (mateMatch) {
+                const rawMate = parseInt(mateMatch[1], 10);
+                bestMate = rawMate * flip;
+                bestCp =
+                  (bestMate > 0 ? 1500 : -1500) -
+                  Math.sign(bestMate) * Math.min(20, Math.abs(bestMate)) * 10;
+              } else if (cpMatch) {
+                bestMate = undefined;
+                bestCp = parseInt(cpMatch[1], 10) * flip;
+              }
+              if (pvMatch) {
+                bestPv = pvMatch[1].trim().split(/\s+/);
+              }
+              if (onProgress && !stopRequested && d >= 6) {
+                onProgress({
+                  cp: clamp(bestCp, -1500, 1500),
+                  mate: bestMate,
+                  bestMoveUci: bestPv[0] || '',
+                  pvUci: bestPv,
+                  depth: reachedDepth,
+                });
+              }
+            }
+          } else if (line.startsWith('bestmove ')) {
+            const bm = line.split(/\s+/)[1] || '';
+            cleanupAndResolve(bm === '(none)' ? '' : bm);
+          }
+        };
+
+        this.activeAbort = abortFn;
+        this.isSearching = true;
+        this.messageListeners.add(listener);
+        this.worker!.postMessage(`position fen ${fen}`);
+        this.worker!.postMessage(`go depth ${depth}`);
+      });
     });
+
+    this.queue = task.then(
+      () => {},
+      () => {}
+    );
+    return task;
   }
 }
 
@@ -237,6 +297,37 @@ function emptyCounts(): MoveCounts {
     mistake: 0,
     blunder: 0,
   };
+}
+
+/**
+ * CAPS2-calibrated accuracy combining volatility-weighted mean (55%) + harmonic mean (45%).
+ * Penalizes real blunders accurately (matches Chess.com closely instead of inflating to 90%).
+ */
+function computeSideAccuracy(moves: AnalyzedMove[]): number {
+  if (moves.length === 0) return 100;
+  let wSum = 0;
+  let vSum = 0;
+  let hSum = 0;
+
+  const wps = moves.map((m) => m.winProbBefore);
+  for (let i = 0; i < moves.length; i++) {
+    const start = Math.max(0, i - 2);
+    const end = Math.min(wps.length, i + 3);
+    const slice = wps.slice(start, end);
+    const mean = slice.reduce((a, b) => a + b, 0) / slice.length;
+    const variance = slice.reduce((a, b) => a + (b - mean) ** 2, 0) / slice.length;
+    const sd = Math.sqrt(variance);
+    const weight = clamp(sd, 0.5, 12);
+
+    const acc = moves[i].moveAccuracy;
+    wSum += weight;
+    vSum += weight * acc;
+    hSum += 1 / Math.max(5, acc);
+  }
+
+  const vMean = vSum / wSum;
+  const hMean = moves.length / hSum;
+  return Math.round(clamp(vMean * 0.55 + hMean * 0.45, 0, 100) * 10) / 10;
 }
 
 function buildDryLocalNote(m: Omit<AnalyzedMove, 'aiNote'>): string {
@@ -258,24 +349,23 @@ function buildDryLocalNote(m: Omit<AnalyzedMove, 'aiNote'>): string {
     case 'mistake':
       return `Ошибка: оценка просела до ${formatEval(m.evalAfter, m.mateAfter)}.${bestPart}`;
     case 'blunder':
-      return `Грубый зевок: резкая потеря преимущества (${formatEval(m.evalAfter, m.mateAfter)}).${bestPart}`;
+      return `Зевок: резкая потеря позиции (${formatEval(m.evalAfter, m.mateAfter)}).${bestPart}`;
   }
 }
 
 function estimateGameElo(baseRating: number, accuracy: number): number {
-  const anchor = baseRating > 400 ? baseRating : 1200;
-  // Smooth Chess.com-style calibration around player rating
-  const delta = Math.round((accuracy - 75) * 14);
+  const anchor = baseRating > 200 ? baseRating : 1000;
+  const delta = Math.round((accuracy - 70) * 12);
   const raw = anchor + delta;
-  return Math.round(clamp(raw, 400, 2950) / 10) * 10;
+  return Math.round(clamp(raw, 200, 2950) / 10) * 10;
 }
 
 function phaseGrade(moves: AnalyzedMove[]): 'good' | 'ok' | 'weak' {
   if (moves.length === 0) return 'ok';
-  const avg = moves.reduce((s, m) => s + m.moveAccuracy, 0) / moves.length;
+  const acc = computeSideAccuracy(moves);
   const blunders = moves.filter((m) => m.quality === 'blunder').length;
-  if (blunders >= 2 || avg < 66) return 'weak';
-  if (avg >= 82 && blunders === 0) return 'good';
+  if (blunders >= 1 || acc < 62) return 'weak';
+  if (acc >= 80 && blunders === 0) return 'good';
   return 'ok';
 }
 
@@ -289,7 +379,6 @@ export async function analyzeGameWithStockfish(
   chess.loadPgn(game.pgn);
   const history = chess.history({ verbose: true });
 
-  // Rebuild FEN chain from start
   const replay = new Chess();
   const fens: string[] = [replay.fen()];
   for (const h of history) {
@@ -297,7 +386,9 @@ export async function analyzeGameWithStockfish(
     fens.push(replay.fen());
   }
 
-  // Evaluate each position (startpos + after each move)
+  // Clear hash ONCE at the start of the game
+  await stockfishEngine.newGame();
+
   const evals: EngineEval[] = [];
   const total = fens.length;
 
@@ -307,7 +398,6 @@ export async function analyzeGameWithStockfish(
       throw new Error('Анализ отменён');
     }
 
-    // Fast path for terminal positions (checkmate/stalemate)
     const cCheck = new Chess(fens[i]);
     if (cCheck.isCheckmate()) {
       const loser = cCheck.turn();
@@ -322,7 +412,7 @@ export async function analyzeGameWithStockfish(
     } else if (cCheck.isDraw()) {
       evals.push({ cp: 0, bestMoveUci: '', pvUci: [], depth });
     } else if (i === 0) {
-      evals.push({ cp: 20, bestMoveUci: 'e2e4', pvUci: ['e2e4'], depth });
+      evals.push({ cp: 28, bestMoveUci: 'e2e4', pvUci: ['e2e4'], depth });
     } else {
       const ev = await stockfishEngine.evaluatePosition(fens[i], depth);
       evals.push(ev);
@@ -352,7 +442,8 @@ export async function analyzeGameWithStockfish(
     const cpAfterSide = color === 'w' ? evAfter.cp : -evAfter.cp;
     const cpLoss = Math.max(0, cpBeforeSide - cpAfterSide);
 
-    const moveAccuracy = clamp(103.1668 * Math.exp(-0.04354 * wpDrop) - 3.1669, 0, 100);
+    // Calibrated exponential curve matching Chess.com CAPS sensitivity
+    const moveAccuracy = clamp(103.1668 * Math.exp(-0.055 * wpDrop) - 3.1669, 0, 100);
 
     const uci = `${h.from}${h.to}${h.promotion || ''}`;
     const isBestUci = uci === evBefore.bestMoveUci;
@@ -361,24 +452,24 @@ export async function analyzeGameWithStockfish(
     const matAfter = materialBalance(fens[i + 1], color);
 
     let quality: MoveQuality;
-    if (ply <= 8 && wpDrop <= 2.8) {
+    if (ply <= 6 && wpDrop <= 3.0) {
       quality = 'book';
     } else if (
       (isBestUci || wpDrop <= 1.2) &&
       matAfter < matBefore &&
       cpAfterSide >= 120 &&
-      ply > 8
+      ply > 6
     ) {
       quality = 'brilliant';
-    } else if (isBestUci && wpDrop <= 0.5 && Math.abs(cpAfterSide - cpBeforeSide) >= 120 && ply > 10) {
+    } else if (isBestUci && wpDrop <= 0.5 && Math.abs(cpAfterSide - cpBeforeSide) >= 120 && ply > 8) {
       quality = 'great';
     } else if (isBestUci || wpDrop <= 2.0) {
       quality = 'best';
     } else if (wpDrop <= 5.5) {
       quality = 'good';
-    } else if (wpDrop <= 11.5) {
+    } else if (wpDrop <= 11.0) {
       quality = 'inaccuracy';
-    } else if (wpDrop <= 21.0) {
+    } else if (wpDrop <= 19.0) {
       quality = 'mistake';
     } else {
       quality = 'blunder';
@@ -394,7 +485,7 @@ export async function analyzeGameWithStockfish(
       quality === 'blunder' ||
       quality === 'brilliant' ||
       quality === 'great' ||
-      (quality === 'mistake' && wpDrop >= 14);
+      (quality === 'mistake' && wpDrop >= 12);
 
     const baseMove: Omit<AnalyzedMove, 'aiNote'> = {
       ply,
@@ -429,14 +520,8 @@ export async function analyzeGameWithStockfish(
   const wMoves = analyzedMoves.filter((m) => m.color === 'w');
   const bMoves = analyzedMoves.filter((m) => m.color === 'b');
 
-  const whiteAccuracy =
-    wMoves.length > 0
-      ? Math.round((wMoves.reduce((s, m) => s + m.moveAccuracy, 0) / wMoves.length) * 10) / 10
-      : 100;
-  const blackAccuracy =
-    bMoves.length > 0
-      ? Math.round((bMoves.reduce((s, m) => s + m.moveAccuracy, 0) / bMoves.length) * 10) / 10
-      : 100;
+  const whiteAccuracy = computeSideAccuracy(wMoves);
+  const blackAccuracy = computeSideAccuracy(bMoves);
 
   const userMoves = game.userColor === 'w' ? wMoves : bMoves;
   const userPhases: PhaseRating = {
@@ -445,17 +530,14 @@ export async function analyzeGameWithStockfish(
     endgame: phaseGrade(userMoves.filter((m) => m.moveNumber > 28)),
   };
 
-  // Pick up to 8 sharpest key moments
   let keyMomentPlies = analyzedMoves.filter((m) => m.isKeyMoment).map((m) => m.ply);
   if (keyMomentPlies.length === 0 && analyzedMoves.length > 0) {
-    // Fallback to top 3 largest wp swings
     keyMomentPlies = [...analyzedMoves]
       .sort((a, b) => b.cpLoss - a.cpLoss)
       .slice(0, 3)
       .map((m) => m.ply)
       .sort((a, b) => a - b);
   } else if (keyMomentPlies.length > 10) {
-    // Prioritize blunders, brilliants, greats, then biggest mistakes
     const priority = (q: MoveQuality) =>
       q === 'brilliant' ? 4 : q === 'blunder' ? 3 : q === 'great' ? 2 : 1;
     keyMomentPlies = analyzedMoves
@@ -471,6 +553,7 @@ export async function analyzeGameWithStockfish(
 
   return {
     gameId: game.id,
+    reportVersion: CURRENT_REPORT_VERSION,
     analyzedAt: Date.now(),
     depth,
     whiteAccuracy,

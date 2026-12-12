@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Chess, type Square } from 'chess.js';
 import type { PieceColor } from '../types';
 import { ChessPieceSvg } from './ChessPieces';
@@ -12,19 +12,71 @@ interface ChessBoardProps {
   selectedSquare?: string | null;
   legalTargets?: string[];
   hintSquare?: string | null;
+  animationMs?: number;
   onSquareClick?: (square: string) => void;
   roundedClass?: string;
 }
 
+interface TrackedPiece {
+  id: number;
+  code: string;
+  square: string;
+  isNew?: boolean;
+}
+
+interface CapturedGhost {
+  key: string;
+  code: string;
+  square: string;
+}
+
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
 
-function squareCenter(sq: string, orientation: PieceColor): { x: number; y: number } {
+function squareToGrid(sq: string, orientation: PieceColor): { row: number; col: number } {
   const fileIdx = FILES.indexOf(sq[0]);
   const rankNum = parseInt(sq[1], 10);
   const col = orientation === 'w' ? fileIdx : 7 - fileIdx;
   const row = orientation === 'w' ? 8 - rankNum : rankNum - 1;
+  return { row, col };
+}
+
+function squareCenter(sq: string, orientation: PieceColor): { x: number; y: number } {
+  const { row, col } = squareToGrid(sq, orientation);
   return { x: col * 100 + 50, y: row * 100 + 50 };
 }
+
+function sqDistanceSq(a: string, b: string): number {
+  const dx = FILES.indexOf(a[0]) - FILES.indexOf(b[0]);
+  const dy = parseInt(a[1], 10) - parseInt(b[1], 10);
+  return dx * dx + dy * dy;
+}
+
+function parseBoardMap(fen: string): Map<string, string> {
+  const map = new Map<string, string>();
+  try {
+    const c = new Chess(fen);
+    const grid = c.board();
+    for (let r = 0; r < 8; r++) {
+      for (let f = 0; f < 8; f++) {
+        const cell = grid[r][f];
+        if (cell) {
+          const code = cell.color === 'w' ? cell.type.toUpperCase() : cell.type;
+          map.set(cell.square, code);
+        }
+      }
+    }
+  } catch {
+    // ignore invalid fen
+  }
+  return map;
+}
+
+const CASTLE_ROOK_PAIRS: Array<{ kingFrom: string; kingTo: string; rookFrom: string; rookTo: string }> = [
+  { kingFrom: 'e1', kingTo: 'g1', rookFrom: 'h1', rookTo: 'f1' },
+  { kingFrom: 'e1', kingTo: 'c1', rookFrom: 'a1', rookTo: 'd1' },
+  { kingFrom: 'e8', kingTo: 'g8', rookFrom: 'h8', rookTo: 'f8' },
+  { kingFrom: 'e8', kingTo: 'c8', rookFrom: 'a8', rookTo: 'd8' },
+];
 
 export const ChessBoard: React.FC<ChessBoardProps> = ({
   fen,
@@ -35,30 +87,166 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   selectedSquare,
   legalTargets = [],
   hintSquare,
+  animationMs = 210,
   onSquareClick,
   roundedClass = 'rounded-[18px]',
 }) => {
-  const boardMap = useMemo(() => {
-    const map = new Map<string, string>();
-    try {
-      const c = new Chess(fen);
-      const grid = c.board();
-      for (let r = 0; r < 8; r++) {
-        for (let f = 0; f < 8; f++) {
-          const cell = grid[r][f];
-          if (cell) {
-            const code = cell.color === 'w' ? cell.type.toUpperCase() : cell.type;
-            map.set(cell.square, code);
-          }
+  const nextIdRef = useRef(1);
+  const prevPiecesRef = useRef<TrackedPiece[]>([]);
+  const prevFenRef = useRef<string>('');
+  const prevOrientationRef = useRef<PieceColor>(orientation);
+  const [ghosts, setGhosts] = useState<CapturedGhost[]>([]);
+
+  const orientationChanged = prevOrientationRef.current !== orientation;
+  useEffect(() => {
+    prevOrientationRef.current = orientation;
+  }, [orientation]);
+
+  // Reconcile piece identities synchronously so GPU translate3d glides smoothly
+  const { pieces, movingIds, capturedThisFrame } = useMemo(() => {
+    const nextMap = parseBoardMap(fen);
+
+    // First render or identical FEN: preserve IDs
+    if (prevPiecesRef.current.length === 0) {
+      const initial: TrackedPiece[] = [];
+      nextMap.forEach((code, square) => {
+        initial.push({ id: nextIdRef.current++, code, square });
+      });
+      prevPiecesRef.current = initial;
+      prevFenRef.current = fen;
+      return { pieces: initial, movingIds: new Set<number>(), capturedThisFrame: [] as CapturedGhost[] };
+    }
+
+    if (prevFenRef.current === fen) {
+      return {
+        pieces: prevPiecesRef.current,
+        movingIds: new Set<number>(),
+        capturedThisFrame: [] as CapturedGhost[],
+      };
+    }
+
+    const prevList = prevPiecesRef.current;
+    const matchedNext = new Set<string>();
+    const matchedPrevIds = new Set<number>();
+    const result: TrackedPiece[] = [];
+    const movedSet = new Set<number>();
+
+    // Pass 1: Keep pieces staying on the exact same square with the same type
+    for (const p of prevList) {
+      if (nextMap.get(p.square) === p.code) {
+        result.push({ id: p.id, code: p.code, square: p.square });
+        matchedNext.add(p.square);
+        matchedPrevIds.add(p.id);
+      }
+    }
+
+    const remainingPrev = prevList.filter((p) => !matchedPrevIds.has(p.id));
+    const remainingNext: Array<{ square: string; code: string }> = [];
+    nextMap.forEach((code, square) => {
+      if (!matchedNext.has(square)) remainingNext.push({ square, code });
+    });
+
+    // Helper to pair a specific prev piece -> next square
+    const pairExact = (fromSq: string, toSq: string) => {
+      const pIdx = remainingPrev.findIndex((p) => p.square === fromSq);
+      const nIdx = remainingNext.findIndex((n) => n.square === toSq);
+      if (pIdx >= 0 && nIdx >= 0) {
+        const p = remainingPrev.splice(pIdx, 1)[0];
+        const n = remainingNext.splice(nIdx, 1)[0];
+        result.push({ id: p.id, code: n.code, square: n.square });
+        movedSet.add(p.id);
+        return true;
+      }
+      return false;
+    };
+
+    // Pass 2: Explicit lastMove pairing (handles normal moves, captures, promotions, castling)
+    if (lastMove && lastMove[0] && lastMove[1]) {
+      const [from, to] = lastMove;
+      pairExact(from, to);
+      for (const cs of CASTLE_ROOK_PAIRS) {
+        if (from === cs.kingFrom && to === cs.kingTo) {
+          pairExact(cs.rookFrom, cs.rookTo);
         }
       }
-    } catch {
-      // ignore invalid fen
     }
-    return map;
-  }, [fen]);
+
+    // Pass 3: Match remaining pieces of identical code by nearest distance
+    // (Handles stepping backward, undo-castling, and sandbox resets smoothly!)
+    const candidatePairs: Array<{ pIdx: number; nIdx: number; dist: number }> = [];
+    for (let pi = 0; pi < remainingPrev.length; pi++) {
+      for (let ni = 0; ni < remainingNext.length; ni++) {
+        if (remainingPrev[pi].code === remainingNext[ni].code) {
+          candidatePairs.push({
+            pIdx: pi,
+            nIdx: ni,
+            dist: sqDistanceSq(remainingPrev[pi].square, remainingNext[ni].square),
+          });
+        }
+      }
+    }
+    candidatePairs.sort((a, b) => a.dist - b.dist);
+
+    const usedP = new Set<number>();
+    const usedN = new Set<number>();
+    for (const pair of candidatePairs) {
+      if (usedP.has(pair.pIdx) || usedN.has(pair.nIdx)) continue;
+      usedP.add(pair.pIdx);
+      usedN.add(pair.nIdx);
+      const p = remainingPrev[pair.pIdx];
+      const n = remainingNext[pair.nIdx];
+      result.push({ id: p.id, code: n.code, square: n.square });
+      movedSet.add(p.id);
+    }
+
+    // Leftover remainingPrev = captured pieces (fade out gently)
+    const captured: CapturedGhost[] = [];
+    for (let pi = 0; pi < remainingPrev.length; pi++) {
+      if (!usedP.has(pi)) {
+        const p = remainingPrev[pi];
+        captured.push({
+          key: `ghost-${p.id}-${Date.now()}`,
+          code: p.code,
+          square: p.square,
+        });
+      }
+    }
+
+    // Leftover remainingNext = restored / newly appeared pieces (fade in gently)
+    for (let ni = 0; ni < remainingNext.length; ni++) {
+      if (!usedN.has(ni)) {
+        const n = remainingNext[ni];
+        result.push({
+          id: nextIdRef.current++,
+          code: n.code,
+          square: n.square,
+          isNew: true,
+        });
+      }
+    }
+
+    // Keep stable DOM order by id so CSS transform transitions always fire reliably!
+    result.sort((a, b) => a.id - b.id);
+
+    prevPiecesRef.current = result;
+    prevFenRef.current = fen;
+    return { pieces: result, movingIds: movedSet, capturedThisFrame: captured };
+  }, [fen, lastMove?.[0], lastMove?.[1]]);
+
+  // Brief fade-out ghosts for captured pieces (skip during huge jumps > 3 captures)
+  useEffect(() => {
+    if (capturedThisFrame.length === 0 || capturedThisFrame.length > 2) return;
+    setGhosts(capturedThisFrame);
+    const t = window.setTimeout(() => setGhosts([]), 165);
+    return () => window.clearTimeout(t);
+  }, [capturedThisFrame]);
 
   const legalSet = useMemo(() => new Set(legalTargets), [legalTargets]);
+  const pieceAtSquare = useMemo(() => {
+    const m = new Set<string>();
+    for (const p of pieces) m.add(p.square);
+    return m;
+  }, [pieces]);
 
   const squares = useMemo(() => {
     const list: Array<{ sq: Square; isLight: boolean; rankLabel?: string; fileLabel?: string }> = [];
@@ -95,17 +283,20 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     };
   }, [arrow, orientation]);
 
+  const effectiveMs = orientationChanged ? 0 : animationMs;
+
   return (
     <div
       className={`relative w-full aspect-square overflow-hidden select-none border border-white/[0.09] ${roundedClass}`}
       style={{ touchAction: 'manipulation' }}
     >
+      {/* Layer 1: Static 8x8 Graphite Squares & Tap Targets */}
       <div className="grid grid-cols-8 grid-rows-8 w-full h-full">
         {squares.map(({ sq, isLight, rankLabel, fileLabel }) => {
-          const piece = boardMap.get(sq);
           const isLast = Boolean(lastMove && (lastMove[0] === sq || lastMove[1] === sq));
           const isSelected = selectedSquare === sq;
           const isTarget = legalSet.has(sq);
+          const hasPiece = pieceAtSquare.has(sq);
           const isHint = hintSquare === sq;
 
           return (
@@ -118,7 +309,6 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                 backgroundColor: isLight ? 'var(--sq-light)' : 'var(--sq-dark)',
               }}
             >
-              {/* Last Move / Blunder / Selected Wash */}
               {isSelected ? (
                 <span
                   className="absolute inset-0 pointer-events-none"
@@ -129,7 +319,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                 />
               ) : isLast ? (
                 <span
-                  className="absolute inset-0 pointer-events-none"
+                  className="absolute inset-0 pointer-events-none transition-opacity duration-200"
                   style={{
                     background: isBlunder
                       ? 'rgba(186, 110, 110, 0.28)'
@@ -138,7 +328,6 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                 />
               ) : null}
 
-              {/* Hint Ring */}
               {isHint && (
                 <span
                   className="absolute inset-1 rounded-lg pointer-events-none"
@@ -149,26 +338,24 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                 />
               )}
 
-              {/* Legal Move Indicator */}
               {isTarget && (
                 <span
-                  className="absolute z-[3] pointer-events-none rounded-full"
+                  className="absolute z-[12] pointer-events-none rounded-full"
                   style={
-                    piece
+                    hasPiece
                       ? {
                           inset: '4px',
-                          border: '3px solid rgba(var(--ac-rgb), 0.55)',
+                          border: '3px solid rgba(var(--ac-rgb), 0.58)',
                         }
                       : {
                           width: '26%',
                           height: '26%',
-                          background: 'rgba(var(--ac-rgb), 0.52)',
+                          background: 'rgba(var(--ac-rgb), 0.54)',
                         }
                   }
                 />
               )}
 
-              {/* Coordinates */}
               {rankLabel && (
                 <span className="absolute top-0.5 left-1 text-[9px] leading-none tnums pointer-events-none text-[#f3f5f9]/30">
                   {rankLabel}
@@ -179,18 +366,65 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                   {fileLabel}
                 </span>
               )}
-
-              {/* Piece */}
-              {piece && <ChessPieceSvg code={piece} />}
             </button>
           );
         })}
       </div>
 
-      {/* Engine Suggestion Arrow Overlay */}
+      {/* Layer 2: Captured Piece Fade-Out Ghosts */}
+      {ghosts.length > 0 && (
+        <div className="absolute inset-0 pointer-events-none z-[4]">
+          {ghosts.map((g) => {
+            const { row, col } = squareToGrid(g.square, orientation);
+            return (
+              <div
+                key={g.key}
+                className="absolute top-0 left-0 w-[12.5%] h-[12.5%] flex items-center justify-center"
+                style={{ transform: `translate3d(${col * 100}%, ${row * 100}%, 0)` }}
+              >
+                <div className="w-full h-full flex items-center justify-center piece-capture-out">
+                  <ChessPieceSvg code={g.code} />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Layer 3: GPU-Accelerated Gliding Chess Pieces */}
+      <div className="absolute inset-0 pointer-events-none z-[6]">
+        {pieces.map((p) => {
+          const { row, col } = squareToGrid(p.square, orientation);
+          const isMoving = movingIds.has(p.id);
+          return (
+            <div
+              key={p.id}
+              className="absolute top-0 left-0 w-[12.5%] h-[12.5%] flex items-center justify-center will-change-transform"
+              style={{
+                transform: `translate3d(${col * 100}%, ${row * 100}%, 0)`,
+                transition:
+                  effectiveMs > 0
+                    ? `transform ${effectiveMs}ms cubic-bezier(0.22, 1, 0.36, 1)`
+                    : 'none',
+                zIndex: isMoving ? 15 : 6,
+              }}
+            >
+              <div
+                className={`w-full h-full flex items-center justify-center ${
+                  p.isNew ? 'piece-fade-in' : ''
+                }`}
+              >
+                <ChessPieceSvg code={p.code} />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Layer 4: Engine Suggestion Arrow Overlay */}
       {arrowCoords && (
         <svg
-          className="absolute inset-0 w-full h-full pointer-events-none z-10"
+          className="absolute inset-0 w-full h-full pointer-events-none z-20"
           viewBox="0 0 800 800"
         >
           <defs>
