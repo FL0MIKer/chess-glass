@@ -462,7 +462,7 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
     }
     if (
       currentAnalyzed &&
-      ['inaccuracy', 'mistake', 'blunder'].includes(currentAnalyzed.quality) &&
+      ['inaccuracy', 'mistake', 'miss', 'blunder'].includes(currentAnalyzed.quality) &&
       currentAnalyzed.bestMoveUci.length >= 4
     ) {
       return [currentAnalyzed.bestMoveUci.slice(0, 2), currentAnalyzed.bestMoveUci.slice(2, 4)];

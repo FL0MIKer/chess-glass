@@ -29,7 +29,9 @@ export function qualityMeta(q: MoveQuality): { label: string; dot: string } {
     case 'inaccuracy':
       return { label: 'Неточность', dot: 'var(--warn)' };
     case 'mistake':
-      return { label: 'Ошибка', dot: 'var(--err)' };
+      return { label: 'Ошибка', dot: '#c78a65' };
+    case 'miss':
+      return { label: 'Упущено', dot: '#c9886b' };
     case 'blunder':
       return { label: 'Зевок', dot: 'var(--err)' };
   }
@@ -260,7 +262,8 @@ export const ReportStatsSheet: React.FC<ReportStatsSheetProps> = ({
                 ['Лучший', 'var(--ok)', report.whiteCounts.best, report.blackCounts.best],
                 ['Книга', 'var(--info)', report.whiteCounts.book, report.blackCounts.book],
                 ['Неточность', 'var(--warn)', report.whiteCounts.inaccuracy, report.blackCounts.inaccuracy],
-                ['Ошибка', 'var(--err)', report.whiteCounts.mistake, report.blackCounts.mistake],
+                ['Ошибка', '#c78a65', report.whiteCounts.mistake, report.blackCounts.mistake],
+                ['Упущенная возможность', '#c9886b', report.whiteCounts.miss || 0, report.blackCounts.miss || 0],
                 ['Зевок', 'var(--err)', report.whiteCounts.blunder, report.blackCounts.blunder],
               ] as Array<[string, string, number, number]>
             ).map(([label, dot, wc, bc]) => (

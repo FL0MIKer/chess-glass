@@ -10,6 +10,7 @@ export type MoveQuality =
   | 'good'
   | 'inaccuracy'
   | 'mistake'
+  | 'miss'
   | 'blunder';
 
 export interface ChessComGame {
@@ -65,6 +66,7 @@ export interface MoveCounts {
   good: number;
   inaccuracy: number;
   mistake: number;
+  miss: number;
   blunder: number;
 }
 

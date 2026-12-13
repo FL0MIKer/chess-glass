@@ -370,7 +370,7 @@ export function buildLocalCoachSnapshot(
       const r = reports[g.id];
       const uc = g.userColor === 'w' ? r.whiteCounts : r.blackCounts;
       const elo = g.userColor === 'w' ? r.whiteEstimatedElo : r.blackEstimatedElo;
-      return `${g.openingName} (${g.userColor === 'w' ? 'Б' : 'Ч'}, ${g.outcome}, точн.${r.userAccuracy}%, ур.${elo}, зевки:${uc.blunder}, ошибки:${uc.mistake}, неточн:${uc.inaccuracy}, фазы: деб=${r.userPhases.opening}/мит=${r.userPhases.middlegame}/энд=${r.userPhases.endgame})`;
+      return `${g.openingName} (${g.userColor === 'w' ? 'Б' : 'Ч'}, ${g.outcome}, точн.${r.userAccuracy}%, ур.${elo}, зевки:${uc.blunder}, упущено:${uc.miss || 0}, ошибки:${uc.mistake}, неточн:${uc.inaccuracy}, фазы: деб=${r.userPhases.opening}/мит=${r.userPhases.middlegame}/энд=${r.userPhases.endgame})`;
     });
 
   const avgAcc =

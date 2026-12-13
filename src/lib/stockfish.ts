@@ -9,7 +9,15 @@ import type {
   PieceColor,
 } from '../types';
 
-export const CURRENT_REPORT_VERSION = 2;
+export const CURRENT_REPORT_VERSION = 3;
+
+/**
+ * Expected Points (0..1) on the standard 400cp logistic Elo scale (Chess.com CAPS2).
+ */
+export function cpToExpectedPoints(cp: number): number {
+  const c = clamp(cp, -1500, 1500);
+  return 1 / (1 + Math.pow(10, -c / 400));
+}
 
 export interface EngineEval {
   cp: number; // White perspective centipawns (capped +/- 1500)
@@ -295,39 +303,25 @@ function emptyCounts(): MoveCounts {
     good: 0,
     inaccuracy: 0,
     mistake: 0,
+    miss: 0,
     blunder: 0,
   };
 }
 
 /**
- * CAPS2-calibrated accuracy combining volatility-weighted mean (55%) + harmonic mean (45%).
- * Penalizes real blunders accurately (matches Chess.com closely instead of inflating to 90%).
+ * Pure Expected-Points CAPS2 accuracy calibrated against real Chess.com Game Reviews:
+ * ep(cp) = 1 / (1 + 10^(-cp/400)), acc = 100 * exp(-5.5 * meanEpLoss^0.95)
  */
 function computeSideAccuracy(moves: AnalyzedMove[]): number {
   if (moves.length === 0) return 100;
-  let wSum = 0;
-  let vSum = 0;
-  let hSum = 0;
-
-  const wps = moves.map((m) => m.winProbBefore);
-  for (let i = 0; i < moves.length; i++) {
-    const start = Math.max(0, i - 2);
-    const end = Math.min(wps.length, i + 3);
-    const slice = wps.slice(start, end);
-    const mean = slice.reduce((a, b) => a + b, 0) / slice.length;
-    const variance = slice.reduce((a, b) => a + (b - mean) ** 2, 0) / slice.length;
-    const sd = Math.sqrt(variance);
-    const weight = clamp(sd, 0.5, 12);
-
-    const acc = moves[i].moveAccuracy;
-    wSum += weight;
-    vSum += weight * acc;
-    hSum += 1 / Math.max(5, acc);
+  let lossSum = 0;
+  for (const m of moves) {
+    const epLoss = Math.max(0, (m.winProbBefore - m.winProbAfter) / 100);
+    lossSum += epLoss;
   }
-
-  const vMean = vSum / wSum;
-  const hMean = moves.length / hSum;
-  return Math.round(clamp(vMean * 0.55 + hMean * 0.45, 0, 100) * 10) / 10;
+  const meanEpLoss = lossSum / moves.length;
+  const acc = 100 * Math.exp(-5.5 * Math.pow(meanEpLoss, 0.95));
+  return Math.round(clamp(acc, 0, 100) * 10) / 10;
 }
 
 function buildDryLocalNote(m: Omit<AnalyzedMove, 'aiNote'>): string {
@@ -337,7 +331,7 @@ function buildDryLocalNote(m: Omit<AnalyzedMove, 'aiNote'>): string {
     case 'brilliant':
       return `Сильная тактическая идея ${m.san} с перехватом инициативы (${formatEval(m.evalAfter, m.mateAfter)}).`;
     case 'great':
-      return `Точный единственный ход ${m.san}, удерживающий ключевой перевес.`;
+      return `Точный единственный ход ${m.san}, наказывающий ошибку соперника.`;
     case 'book':
       return `Теоретический дебютный ход ${m.san}. Позиция в рамках равенства.`;
     case 'best':
@@ -347,7 +341,9 @@ function buildDryLocalNote(m: Omit<AnalyzedMove, 'aiNote'>): string {
     case 'inaccuracy':
       return `Неточность: потеря ${(m.cpLoss / 100).toFixed(1)} пешки.${bestPart}`;
     case 'mistake':
-      return `Ошибка: оценка просела до ${formatEval(m.evalAfter, m.mateAfter)}.${bestPart}`;
+      return `Ошибка: позиция ухудшилась (${formatEval(m.evalAfter, m.mateAfter)}).${bestPart}`;
+    case 'miss':
+      return `Упущенная возможность: был сильный удар ${m.bestMoveSan || ''}, но позиция остаётся игровой (${formatEval(m.evalAfter, m.mateAfter)}).`;
     case 'blunder':
       return `Зевок: резкая потеря позиции (${formatEval(m.evalAfter, m.mateAfter)}).${bestPart}`;
   }
@@ -424,6 +420,7 @@ export async function analyzeGameWithStockfish(
   const whiteCounts = emptyCounts();
   const blackCounts = emptyCounts();
   const analyzedMoves: AnalyzedMove[] = [];
+  let prevOppEpLoss = 0;
 
   for (let i = 0; i < history.length; i++) {
     const h = history[i];
@@ -432,18 +429,17 @@ export async function analyzeGameWithStockfish(
     const evBefore = evals[i];
     const evAfter = evals[i + 1];
 
-    const whiteWpBefore = cpToWinProb(evBefore.cp);
-    const whiteWpAfter = cpToWinProb(evAfter.cp);
-    const winProbBefore = color === 'w' ? whiteWpBefore : 100 - whiteWpBefore;
-    const winProbAfter = color === 'w' ? whiteWpAfter : 100 - whiteWpAfter;
-    const wpDrop = Math.max(0, winProbBefore - winProbAfter);
-
     const cpBeforeSide = color === 'w' ? evBefore.cp : -evBefore.cp;
     const cpAfterSide = color === 'w' ? evAfter.cp : -evAfter.cp;
     const cpLoss = Math.max(0, cpBeforeSide - cpAfterSide);
 
-    // Calibrated exponential curve matching Chess.com CAPS sensitivity
-    const moveAccuracy = clamp(103.1668 * Math.exp(-0.055 * wpDrop) - 3.1669, 0, 100);
+    const epBefore = cpToExpectedPoints(cpBeforeSide);
+    const epAfter = cpToExpectedPoints(cpAfterSide);
+    const epLoss = Math.max(0, epBefore - epAfter);
+
+    const winProbBefore = epBefore * 100;
+    const winProbAfter = epAfter * 100;
+    const moveAccuracy = clamp(100 * Math.exp(-5.5 * Math.pow(epLoss, 0.95)), 0, 100);
 
     const uci = `${h.from}${h.to}${h.promotion || ''}`;
     const isBestUci = uci === evBefore.bestMoveUci;
@@ -451,29 +447,63 @@ export async function analyzeGameWithStockfish(
     const matBefore = materialBalance(fens[i], color);
     const matAfter = materialBalance(fens[i + 1], color);
 
+    const hadForcedMate =
+      evBefore.mate !== undefined && (color === 'w' ? evBefore.mate > 0 : evBefore.mate < 0);
+    const keptForcedMate =
+      evAfter.mate !== undefined && (color === 'w' ? evAfter.mate > 0 : evAfter.mate < 0);
+    const allowedForcedMate =
+      evAfter.mate !== undefined && (color === 'w' ? evAfter.mate < 0 : evAfter.mate > 0);
+
     let quality: MoveQuality;
-    if (ply <= 6 && wpDrop <= 3.0) {
+    if (ply <= 6 && epLoss <= 0.035) {
       quality = 'book';
+    } else if (epBefore <= 0.06 && !allowedForcedMate) {
+      // Already dead lost: cannot blunder a lost game
+      quality = isBestUci ? 'best' : 'good';
+    } else if (hadForcedMate && !keptForcedMate && epAfter >= 0.48) {
+      // Missed forced mate while still keeping an equal/winning position -> Miss!
+      quality = 'miss';
+    } else if (epAfter >= 0.88 && !hadForcedMate) {
+      // Still overwhelmingly winning (+3.5+) -> never inaccuracy/mistake/blunder
+      quality = isBestUci || epLoss <= 0.025 ? 'best' : 'good';
     } else if (
-      (isBestUci || wpDrop <= 1.2) &&
+      (isBestUci || epLoss <= 0.015) &&
       matAfter < matBefore &&
       cpAfterSide >= 120 &&
       ply > 6
     ) {
       quality = 'brilliant';
-    } else if (isBestUci && wpDrop <= 0.5 && Math.abs(cpAfterSide - cpBeforeSide) >= 120 && ply > 8) {
+    } else if (
+      isBestUci &&
+      epLoss <= 0.01 &&
+      prevOppEpLoss >= 0.16 &&
+      epAfter >= 0.55 &&
+      ply > 6
+    ) {
       quality = 'great';
-    } else if (isBestUci || wpDrop <= 2.0) {
+    } else if (isBestUci || epLoss <= 0.02) {
       quality = 'best';
-    } else if (wpDrop <= 5.5) {
+    } else if (epLoss <= 0.065) {
       quality = 'good';
-    } else if (wpDrop <= 11.0) {
+    } else if (epLoss <= 0.13) {
       quality = 'inaccuracy';
-    } else if (wpDrop <= 19.0) {
-      quality = 'mistake';
-    } else {
+    } else if (
+      (epBefore >= 0.72 && epLoss >= 0.16 && epAfter >= 0.45) ||
+      (prevOppEpLoss >= 0.16 && epLoss >= 0.14 && epAfter >= 0.42)
+    ) {
+      // Missed a clear winning blow or failed to punish opponent's blunder without losing the game
+      quality = 'miss';
+    } else if (
+      epLoss > 0.28 ||
+      (epAfter <= 0.10 && epLoss >= 0.22) ||
+      (allowedForcedMate && epBefore >= 0.25)
+    ) {
       quality = 'blunder';
+    } else {
+      quality = 'mistake';
     }
+
+    prevOppEpLoss = epLoss;
 
     if (color === 'w') whiteCounts[quality]++;
     else blackCounts[quality]++;
@@ -483,9 +513,10 @@ export async function analyzeGameWithStockfish(
 
     const isKeyMoment =
       quality === 'blunder' ||
+      quality === 'miss' ||
       quality === 'brilliant' ||
       quality === 'great' ||
-      (quality === 'mistake' && wpDrop >= 12);
+      (quality === 'mistake' && epLoss >= 0.18);
 
     const baseMove: Omit<AnalyzedMove, 'aiNote'> = {
       ply,
@@ -539,7 +570,7 @@ export async function analyzeGameWithStockfish(
       .sort((a, b) => a - b);
   } else if (keyMomentPlies.length > 10) {
     const priority = (q: MoveQuality) =>
-      q === 'brilliant' ? 4 : q === 'blunder' ? 3 : q === 'great' ? 2 : 1;
+      q === 'brilliant' ? 5 : q === 'blunder' ? 4 : q === 'miss' ? 3 : q === 'great' ? 2 : 1;
     keyMomentPlies = analyzedMoves
       .filter((m) => m.isKeyMoment)
       .sort((a, b) => priority(b.quality) - priority(a.quality) || b.cpLoss - a.cpLoss)
