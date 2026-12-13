@@ -1,7 +1,7 @@
 /**
- * Real studio-recorded acoustic wooden chess sounds (Lichess Standard + Woodland Check)
- * decoded into Web Audio API AudioBuffers for zero-latency playback.
- * 100% offline-cached in PWA.
+ * Real studio-recorded acoustic wooden chess sounds (Lichess Standard pack:
+ * Move.mp3, Capture.mp3, Confirmation.mp3, Error.mp3) decoded into Web Audio API
+ * AudioBuffers for zero-latency playback. Strictly acoustic wood — zero harsh alarms.
  */
 
 export type ChessSoundKind =
@@ -13,10 +13,9 @@ export type ChessSoundKind =
   | 'success'
   | 'error';
 
-const SOUND_FILES: Record<'move' | 'capture' | 'check' | 'success' | 'error', string> = {
+const SOUND_FILES: Record<'move' | 'capture' | 'success' | 'error', string> = {
   move: 'sounds/Move.mp3',
   capture: 'sounds/Capture.mp3',
-  check: 'sounds/Check.mp3',
   success: 'sounds/Confirmation.mp3',
   error: 'sounds/Error.mp3',
 };
@@ -130,23 +129,26 @@ export function playChessSound(
       playDecoded('capture', { volume: 0.85 * volScale, rate: 0.98 + Math.random() * 0.04 });
       break;
     case 'castle':
+      // Authentic double acoustic wooden move tap for king + rook
       playDecoded('move', { volume: 0.72 * volScale, delaySec: 0, rate: 0.97 });
       playDecoded('move', { volume: 0.82 * volScale, delaySec: 0.09, rate: 1.03 });
       break;
     case 'check':
-      // Clean studio-recorded woodland acoustic wooden check (no alarm beep!)
-      playDecoded('check', { volume: 0.84 * volScale, rate: 1.0 });
+      // Crisp, firm wooden piece strike (pure wood, slightly sharper transient)
+      playDecoded('capture', { volume: 0.84 * volScale, delaySec: 0, rate: 1.2 });
+      playDecoded('move', { volume: 0.52 * volScale, delaySec: 0.036, rate: 1.32 });
       break;
     case 'checkmate':
-      // Crisp wooden check impact followed by calm warm confirmation chime
-      playDecoded('check', { volume: 0.86 * volScale, delaySec: 0 });
-      playDecoded('success', { volume: 0.56 * volScale, delaySec: 0.13, rate: 0.96 });
+      // Firm decisive double wood clack + subtle calm warm confirmation
+      playDecoded('capture', { volume: 0.9 * volScale, delaySec: 0, rate: 1.15 });
+      playDecoded('move', { volume: 0.65 * volScale, delaySec: 0.045, rate: 1.26 });
+      playDecoded('success', { volume: 0.44 * volScale, delaySec: 0.14, rate: 0.96 });
       break;
     case 'success':
-      playDecoded('success', { volume: 0.62 * volScale });
+      playDecoded('success', { volume: 0.6 * volScale });
       break;
     case 'error':
-      playDecoded('error', { volume: 0.58 * volScale });
+      playDecoded('error', { volume: 0.55 * volScale });
       break;
   }
 }

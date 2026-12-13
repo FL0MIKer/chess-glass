@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import type { ChessComGame, GameReport, MoveQuality } from '../types';
 import { formatEval } from '../lib/stockfish';
 import { BottomSheet } from './BottomSheet';
+import { FigurineSan } from './FigurineSan';
 import { IconFlip } from './Icons';
 import { MoveBadgeIcon } from './MoveBadgeIcon';
 
@@ -327,7 +328,7 @@ export const ReportStatsSheet: React.FC<ReportStatsSheetProps> = ({
                       >
                         <span className="flex items-center gap-1.5 truncate">
                           <MoveBadgeIcon quality={mv.quality} size={14} />
-                          <span className="font-medium">{mv.san}</span>
+                          <FigurineSan san={mv.san} color={mv.color} iconSize={13} className="font-medium" />
                         </span>
                         <span className="text-[11px] text-[#6c7382]">
                           {formatEval(mv.evalAfter, mv.mateAfter)}
