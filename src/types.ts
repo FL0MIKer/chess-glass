@@ -148,6 +148,32 @@ export interface DrillStep {
   feedback: string;
 }
 
+export interface PracticePly {
+  ply: number;
+  moveNumber: number;
+  color: PieceColor;
+  san: string;
+  from: string;
+  to: string;
+  fen: string;
+  captured: boolean;
+  isCastle: boolean;
+  isCheck: boolean;
+  isMate: boolean;
+  note?: string;
+  isTrapMove?: boolean;
+}
+
+export interface PracticeWhatIf {
+  id: string;
+  label: string; // e.g. "А если 6... Nxe5?"
+  triggerPly: number; // ply index right BEFORE opponent's trap move
+  verdict: 'still_works' | 'equal' | 'careful';
+  verdictLabel: string; // e.g. "Работает · +1.8"
+  explanation: string;
+  branchPlies: PracticePly[]; // full ply sequence from triggerPly onwards
+}
+
 export interface PracticeItem {
   id: string;
   title: string;
@@ -158,8 +184,13 @@ export interface PracticeItem {
   difficulty: 'Базовый' | 'Средний' | 'Острый';
   tagline: string;
   description: string;
+  goal?: string; // Что мы хотим сделать
+  whyOpponentFalls?: string; // Почему соперник именно так ходит
   startFen: string;
-  setupMovesSan: string; // e.g. "1.e4 e5 2.Nf3 d6 3.Bc4 Bg4 4.Nc3 Nc6 5.h3 Bh5"
+  setupMovesSan: string;
+  fullLinePlies?: PracticePly[]; // Every move from startpos to final mate/position
+  trapStartPly?: number; // Ply index where interactive drill starts
+  whatIfs?: PracticeWhatIf[]; // Verified alternative opponent replies
   steps: DrillStep[];
   isCustom?: boolean;
   completedCount?: number;

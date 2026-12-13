@@ -606,9 +606,54 @@ export async function generateCustomPracticeDrill(
     difficulty: data.difficulty || 'Средний',
     tagline: data.tagline || 'Добавлено через ИИ-тренера',
     description: data.description || '',
+    goal: data.tagline || data.description || 'Отработать ключевую тактическую идею.',
+    whyOpponentFalls: 'Соперник делает естественный ход, не замечая тактический удар.',
     startFen,
     setupMovesSan: setupFormatted.join(' '),
     steps,
     isCustom: true,
   };
+}
+
+/* ============================================================================
+   PRACTICE AI COACH: Ask Gemini anything about a Trap / Opening or What-If
+   ============================================================================ */
+export async function askPracticeCoach(
+  settings: AppSettings,
+  onSettingsUpdated: (next: AppSettings) => void,
+  item: PracticeItem,
+  currentFen: string,
+  currentEvalText: string,
+  history: CoachMessage[],
+  userQuestion: string
+): Promise<string> {
+  const whatIfCtx = (item.whatIfs || [])
+    .map((w) => `${w.label} (${w.verdictLabel}): ${w.explanation}`)
+    .join('\n');
+
+  const systemText = `Ты личный шахматный тренер. Объясняй дебюты и ловушки живо, понятно и по-человечески на «ты» — без воды и эмодзи.
+Пользователь изучает: «${item.title}» (${item.opening}, играет ${item.side === 'w' ? 'белыми' : 'чёрными'}).
+Суть: ${item.description}
+Цель: ${item.goal || item.tagline}
+Почему соперник попадается: ${item.whyOpponentFalls || 'автоматический ход без проверки тактики'}
+Главная последовательность: ${item.setupMovesSan} -> ${item.steps.map((s) => `${s.playerSan}${s.opponentSan ? ' ' + s.opponentSan : ''}`).join(' ')}
+Известные отклонения:
+${whatIfCtx || 'нет'}
+
+Текущая позиция на доске (FEN): ${currentFen}
+Живая оценка Stockfish: ${currentEvalText}`;
+
+  const contents = [
+    ...history.slice(-8).map((m) => ({
+      role: (m.role === 'user' ? 'user' : 'model') as 'user' | 'model',
+      parts: [{ text: m.text }],
+    })),
+    { role: 'user' as const, parts: [{ text: userQuestion }] },
+  ];
+
+  return callGemini(settings, onSettingsUpdated, 'medium', {
+    systemInstruction: { parts: [{ text: systemText }] },
+    contents,
+    generationConfig: { temperature: 0.6, maxOutputTokens: 700 },
+  });
 }

@@ -34,7 +34,7 @@ import { CoachTab } from './components/CoachTab';
 import { FloatingDock, type MainTab } from './components/FloatingDock';
 import { GameReportScreen } from './components/GameReportScreen';
 import { GamesTab } from './components/GamesTab';
-import { PracticeDrillSheet } from './components/PracticeDrillSheet';
+import { PracticeScreen } from './components/PracticeScreen';
 import { PracticeTab } from './components/PracticeTab';
 import { SettingsSheet } from './components/SettingsSheet';
 import { SplashScreen } from './components/SplashScreen';
@@ -79,6 +79,7 @@ export const App: React.FC = () => {
   const [reportSheet, setReportSheet] = useState<'none' | 'stats' | 'ai'>('none');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [activeDrill, setActiveDrill] = useState<PracticeItem | null>(null);
+  const [practiceSheet, setPracticeSheet] = useState<'none' | 'brief' | 'ai'>('none');
 
   // Sync & Batch 20 states
   const [syncing, setSyncing] = useState(false);
@@ -130,10 +131,11 @@ export const App: React.FC = () => {
     hydrateFromDb().catch(() => {});
   }, [hydrateFromDb]);
 
-  // Android Hardware Back Button Handling (sheet -> game report -> home tab -> double-tap exit)
+  // Android Hardware Back Button Handling (sheet -> game/practice -> home tab -> double-tap exit)
   const navStateRef = useRef({
     settingsOpen,
     activeDrill,
+    practiceSheet,
     reportSheet,
     activeGame,
     activeTab,
@@ -141,6 +143,7 @@ export const App: React.FC = () => {
   navStateRef.current = {
     settingsOpen,
     activeDrill,
+    practiceSheet,
     reportSheet,
     activeGame,
     activeTab,
@@ -158,7 +161,13 @@ export const App: React.FC = () => {
         window.history.pushState({ app: true }, '');
         return;
       }
+      if (st.practiceSheet !== 'none') {
+        setPracticeSheet('none');
+        window.history.pushState({ app: true }, '');
+        return;
+      }
       if (st.activeDrill) {
+        stockfishEngine.stopCurrent();
         setActiveDrill(null);
         window.history.pushState({ app: true }, '');
         return;
@@ -328,7 +337,7 @@ export const App: React.FC = () => {
           }}
         />
 
-        {/* Active View: Zero-Scroll Game Report OR Main 3 Tabs */}
+        {/* Active View: Full-Screen Game Report OR Full-Screen Practice OR Main 3 Tabs */}
         {activeGame ? (
           <GameReportScreen
             game={activeGame}
@@ -350,6 +359,21 @@ export const App: React.FC = () => {
             }}
             activeSheet={reportSheet}
             onSetActiveSheet={setReportSheet}
+          />
+        ) : activeDrill ? (
+          <PracticeScreen
+            item={activeDrill}
+            settings={settings}
+            onSettingsUpdated={handleSaveSettings}
+            onBack={() => {
+              stockfishEngine.stopCurrent();
+              setPracticeSheet('none');
+              setActiveDrill(null);
+            }}
+            onComplete={handleDrillComplete}
+            onOpenSettings={() => setSettingsOpen(true)}
+            activeSheet={practiceSheet}
+            onSetActiveSheet={setPracticeSheet}
           />
         ) : (
           <>
@@ -382,7 +406,10 @@ export const App: React.FC = () => {
                 drillProgress={drillProgress}
                 settings={settings}
                 onSettingsUpdated={handleSaveSettings}
-                onSelectDrill={setActiveDrill}
+                onSelectDrill={(item) => {
+                  setPracticeSheet('none');
+                  setActiveDrill(item);
+                }}
                 onAddCustomDrill={handleAddCustomDrill}
                 onOpenSettings={() => setSettingsOpen(true)}
               />
@@ -405,7 +432,7 @@ export const App: React.FC = () => {
           </>
         )}
 
-        {/* Global Sheets */}
+        {/* Global Settings Sheet */}
         <SettingsSheet
           open={settingsOpen}
           settings={settings}
@@ -413,12 +440,6 @@ export const App: React.FC = () => {
           onSaveSettings={handleSaveSettings}
           onSyncAccount={handleSync}
           onReloadAllData={hydrateFromDb}
-        />
-
-        <PracticeDrillSheet
-          item={activeDrill}
-          onClose={() => setActiveDrill(null)}
-          onComplete={handleDrillComplete}
         />
 
         {/* Android Double-Back Exit Toast */}
