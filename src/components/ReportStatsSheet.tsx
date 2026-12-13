@@ -3,6 +3,7 @@ import type { ChessComGame, GameReport, MoveQuality } from '../types';
 import { formatEval } from '../lib/stockfish';
 import { BottomSheet } from './BottomSheet';
 import { IconFlip } from './Icons';
+import { MoveBadgeIcon } from './MoveBadgeIcon';
 
 interface ReportStatsSheetProps {
   open: boolean;
@@ -246,7 +247,7 @@ export const ReportStatsSheet: React.FC<ReportStatsSheetProps> = ({
             </div>
           )}
 
-          {/* Move Classification Breakdown (Muted Micro-Dots Only) */}
+          {/* Move Classification Breakdown (Bespoke Liquid Glass Icons) */}
           <div className="lg-nested p-3.5 space-y-2 text-xs">
             <div className="flex justify-between text-[11px] text-[#6c7382] pb-1 border-b border-white/[0.05]">
               <span>Классификация ходов</span>
@@ -257,19 +258,19 @@ export const ReportStatsSheet: React.FC<ReportStatsSheetProps> = ({
             </div>
             {(
               [
-                ['Блестящий', 'var(--ac)', report.whiteCounts.brilliant, report.blackCounts.brilliant],
-                ['Отличный', 'var(--ok)', report.whiteCounts.great, report.blackCounts.great],
-                ['Лучший', 'var(--ok)', report.whiteCounts.best, report.blackCounts.best],
-                ['Книга', 'var(--info)', report.whiteCounts.book, report.blackCounts.book],
-                ['Неточность', 'var(--warn)', report.whiteCounts.inaccuracy, report.blackCounts.inaccuracy],
-                ['Ошибка', '#c78a65', report.whiteCounts.mistake, report.blackCounts.mistake],
-                ['Упущенная возможность', '#c9886b', report.whiteCounts.miss || 0, report.blackCounts.miss || 0],
-                ['Зевок', 'var(--err)', report.whiteCounts.blunder, report.blackCounts.blunder],
-              ] as Array<[string, string, number, number]>
-            ).map(([label, dot, wc, bc]) => (
-              <div key={label} className="flex items-center justify-between">
+                ['brilliant', 'Блестящий', report.whiteCounts.brilliant, report.blackCounts.brilliant],
+                ['great', 'Отличный', report.whiteCounts.great, report.blackCounts.great],
+                ['best', 'Лучший', report.whiteCounts.best, report.blackCounts.best],
+                ['book', 'Книга', report.whiteCounts.book, report.blackCounts.book],
+                ['inaccuracy', 'Неточность', report.whiteCounts.inaccuracy, report.blackCounts.inaccuracy],
+                ['mistake', 'Ошибка', report.whiteCounts.mistake, report.blackCounts.mistake],
+                ['miss', 'Упущенная возможность', report.whiteCounts.miss || 0, report.blackCounts.miss || 0],
+                ['blunder', 'Зевок', report.whiteCounts.blunder, report.blackCounts.blunder],
+              ] as Array<[MoveQuality, string, number, number]>
+            ).map(([q, label, wc, bc]) => (
+              <div key={q} className="flex items-center justify-between">
                 <span className="flex items-center gap-2 text-[#d6dbe5]">
-                  <span className="micro-dot" style={{ background: dot }} />
+                  <MoveBadgeIcon quality={q} size={17} />
                   {label}
                 </span>
                 <span className="flex gap-6 tnums">
@@ -325,10 +326,7 @@ export const ReportStatsSheet: React.FC<ReportStatsSheetProps> = ({
                         }`}
                       >
                         <span className="flex items-center gap-1.5 truncate">
-                          <span
-                            className="micro-dot"
-                            style={{ background: qualityMeta(mv.quality).dot }}
-                          />
+                          <MoveBadgeIcon quality={mv.quality} size={14} />
                           <span className="font-medium">{mv.san}</span>
                         </span>
                         <span className="text-[11px] text-[#6c7382]">

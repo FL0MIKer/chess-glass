@@ -9,7 +9,7 @@ import type {
   PieceColor,
 } from '../types';
 
-export const CURRENT_REPORT_VERSION = 3;
+export const CURRENT_REPORT_VERSION = 4;
 
 /**
  * Expected Points (0..1) on the standard 400cp logistic Elo scale (Chess.com CAPS2).
@@ -349,11 +349,24 @@ function buildDryLocalNote(m: Omit<AnalyzedMove, 'aiNote'>): string {
   }
 }
 
-function estimateGameElo(baseRating: number, accuracy: number): number {
-  const anchor = baseRating > 200 ? baseRating : 1000;
-  const delta = Math.round((accuracy - 70) * 12);
-  const raw = anchor + delta;
-  return Math.round(clamp(raw, 200, 2950) / 10) * 10;
+/**
+ * Chess.com-style Game Rating estimation:
+ * Anchors to average match rating, computes expected accuracy for that rating tier,
+ * shifts by (accuracy - expectedAcc) + outcome bonus, and rounds cleanly to nearest 50.
+ */
+function estimateGameElo(
+  playerRating: number,
+  opponentRating: number,
+  accuracy: number,
+  outcome: 'win' | 'loss' | 'draw'
+): number {
+  const p = playerRating > 200 ? playerRating : 1000;
+  const o = opponentRating > 200 ? opponentRating : p;
+  const avg = (p + o) / 2;
+  const expectedAcc = clamp(52 + (avg / 2400) * 36, 52, 92);
+  const outcomeBonus = outcome === 'win' ? 55 : outcome === 'loss' ? -55 : 0;
+  const raw = avg + (accuracy - expectedAcc) * 16 + outcomeBonus;
+  return Math.round(clamp(raw, 200, 3100) / 50) * 50;
 }
 
 function phaseGrade(moves: AnalyzedMove[]): 'good' | 'ok' | 'weak' {
@@ -581,6 +594,10 @@ export async function analyzeGameWithStockfish(
 
   const whiteRating = game.userColor === 'w' ? game.userRating : game.opponentRating;
   const blackRating = game.userColor === 'b' ? game.userRating : game.opponentRating;
+  const whiteOutcome: 'win' | 'loss' | 'draw' =
+    game.outcome === 'draw' ? 'draw' : game.userColor === 'w' ? game.outcome : game.outcome === 'win' ? 'loss' : 'win';
+  const blackOutcome: 'win' | 'loss' | 'draw' =
+    game.outcome === 'draw' ? 'draw' : game.userColor === 'b' ? game.outcome : game.outcome === 'win' ? 'loss' : 'win';
 
   return {
     gameId: game.id,
@@ -591,8 +608,8 @@ export async function analyzeGameWithStockfish(
     blackAccuracy,
     userAccuracy: game.userColor === 'w' ? whiteAccuracy : blackAccuracy,
     opponentAccuracy: game.userColor === 'w' ? blackAccuracy : whiteAccuracy,
-    whiteEstimatedElo: estimateGameElo(whiteRating, whiteAccuracy),
-    blackEstimatedElo: estimateGameElo(blackRating, blackAccuracy),
+    whiteEstimatedElo: estimateGameElo(whiteRating, blackRating, whiteAccuracy, whiteOutcome),
+    blackEstimatedElo: estimateGameElo(blackRating, whiteRating, blackAccuracy, blackOutcome),
     whiteCounts,
     blackCounts,
     userPhases,

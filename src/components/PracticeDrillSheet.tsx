@@ -80,7 +80,7 @@ export const PracticeDrillSheet: React.FC<PracticeDrillSheetProps> = ({
             setShowHint(false);
 
             if (testMove.san.includes('#')) {
-              playChessSound('success');
+              playChessSound('checkmate');
             } else if (testMove.san.includes('+')) {
               playChessSound('check');
             } else if (testMove.san.startsWith('O-O')) {

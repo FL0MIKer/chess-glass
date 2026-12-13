@@ -6,7 +6,7 @@ import { generateLevel1BatchNotes } from '../lib/gemini';
 import { playChessSound, preloadChessSounds } from '../lib/sound';
 import {
   analyzeGameWithStockfish,
-  cpToWinProb,
+  cpToExpectedPoints,
   CURRENT_REPORT_VERSION,
   formatEval,
   stockfishEngine,
@@ -14,12 +14,12 @@ import {
 import { ChessBoard } from './ChessBoard';
 import { GameAiSheet } from './GameAiSheet';
 import {
-  IconArrowRight,
   IconChart,
   IconChevronLeft,
   IconChevronRight,
   IconSpark,
 } from './Icons';
+import { MoveBadgeIcon } from './MoveBadgeIcon';
 import { qualityMeta, ReportStatsSheet } from './ReportStatsSheet';
 
 interface GameReportScreenProps {
@@ -46,7 +46,17 @@ interface ParsedPly {
   captured: boolean;
   isCastle: boolean;
   isCheck: boolean;
+  isMate: boolean;
 }
+
+const NOTABLE_RIBBON_QUALITIES = new Set([
+  'brilliant',
+  'great',
+  'inaccuracy',
+  'mistake',
+  'miss',
+  'blunder',
+]);
 
 export const GameReportScreen: React.FC<GameReportScreenProps> = ({
   game,
@@ -60,7 +70,6 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
   activeSheet,
   onSetActiveSheet,
 }) => {
-  // Ignore old uncalibrated v1 reports so they automatically re-run cleanly
   const validExisting =
     existingReport && (existingReport.reportVersion || 0) >= CURRENT_REPORT_VERSION
       ? existingReport
@@ -90,7 +99,8 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
         fen: replay.fen(),
         captured: Boolean(h.captured),
         isCastle: h.san.startsWith('O-O'),
-        isCheck: h.san.includes('+') || h.san.includes('#'),
+        isMate: h.san.includes('#'),
+        isCheck: h.san.includes('+') && !h.san.includes('#'),
       });
     }
     return { startFen: sFen, plies: list };
@@ -109,12 +119,16 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
   const currentPlyRef = useRef(0);
   currentPlyRef.current = currentPly;
 
+  // Move ribbon auto-center refs (scroll container directly so outer viewport never drifts)
+  const ribbonContainerRef = useRef<HTMLDivElement | null>(null);
+  const ribbonItemRefs = useRef<Record<number, HTMLButtonElement | null>>({});
+
   // Sandbox exploration state
   const [sandboxFen, setSandboxFen] = useState<string | null>(null);
   const [sandboxLast, setSandboxLast] = useState<[string, string] | null>(null);
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
 
-  // Live deep Stockfish evaluation (stage 2: depth 18 on active move / sandbox)
+  // Stage-2 Live deep Stockfish evaluation
   const [liveEval, setLiveEval] = useState<{
     cp: number;
     mate?: number;
@@ -136,10 +150,11 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
 
   const playSoundForMove = useCallback(
     (
-      opts: { captured?: boolean; isCastle?: boolean; isCheck?: boolean },
+      opts: { captured?: boolean; isCastle?: boolean; isCheck?: boolean; isMate?: boolean },
       soft = false
     ) => {
-      if (opts.isCheck) playChessSound('check', { soft });
+      if (opts.isMate) playChessSound('checkmate', { soft });
+      else if (opts.isCheck) playChessSound('check', { soft });
       else if (opts.isCastle) playChessSound('castle', { soft });
       else if (opts.captured) playChessSound('capture', { soft });
       else playChessSound('move', { soft });
@@ -147,11 +162,6 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
     []
   );
 
-  /**
-   * Smoothly animate piece-by-piece across intermediate plies when jumping to a key move!
-   * Single ply -> crisp 210ms glide.
-   * Multi-ply jump -> rapid-fire ~85ms wooden glide cascade right into the key moment.
-   */
   const animateToPly = useCallback(
     (targetPlyRaw: number, opts?: { instant?: boolean }) => {
       cancelCascade();
@@ -176,7 +186,6 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
         return;
       }
 
-      // Multi-move fast glide cascade (cap max animated steps to 10 so even 40-ply jumps feel snappy)
       const dir = diff > 0 ? 1 : -1;
       const absDiff = Math.abs(diff);
       const maxSteps = 10;
@@ -218,13 +227,25 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
     [cancelCascade, plies, playSoundForMove]
   );
 
-  // Preload acoustic wooden sounds on mount
   useEffect(() => {
     preloadChessSounds();
     return () => cancelCascade();
   }, [cancelCascade]);
 
-  // If valid report already exists on mount, smoothly glide right into its first key moment!
+  // Smoothly auto-center active move pill inside Move Ribbon container only
+  useEffect(() => {
+    const container = ribbonContainerRef.current;
+    const el = ribbonItemRefs.current[currentPly];
+    if (container && el) {
+      const targetLeft = el.offsetLeft - container.clientWidth / 2 + el.clientWidth / 2;
+      container.scrollTo({
+        left: Math.max(0, targetLeft),
+        behavior: isCascading ? 'auto' : 'smooth',
+      });
+    }
+  }, [currentPly, isCascading]);
+
+  // Auto-glide to first key moment when cached report exists
   const initialGlideDoneRef = useRef(false);
   useEffect(() => {
     if (validExisting && !initialGlideDoneRef.current) {
@@ -236,7 +257,7 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
     }
   }, [validExisting, plies.length, animateToPly]);
 
-  // Run Stage-1 Stockfish 19 WASM scan if report missing or stale v1
+  // Stage-1 Stockfish 19 scan if report missing or stale
   useEffect(() => {
     if (validExisting) return;
     const signal = { aborted: false };
@@ -275,7 +296,7 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
     };
   }, [game.id]);
 
-  // Fire Level-1 single batch Gemini request once report exists & key is present
+  // Level-1 Batch Gemini notes
   useEffect(() => {
     if (!report || report.aiBatchDone || aiTriggeredRef.current) return;
     const hasKey = settings.apiKeys.some((k) => k.key.trim().length > 0);
@@ -299,15 +320,19 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
       .catch(() => {});
   }, [report?.gameId, report?.aiBatchDone]);
 
-  const currentAnalyzed = useMemo(
-    () => report?.moves.find((m) => m.ply === currentPly) || null,
-    [report, currentPly]
-  );
+  const analyzedMap = useMemo(() => {
+    const map = new Map<number, GameReport['moves'][number]>();
+    if (report) {
+      for (const m of report.moves) map.set(m.ply, m);
+    }
+    return map;
+  }, [report]);
 
+  const currentAnalyzed = analyzedMap.get(currentPly) || null;
   const currentParsed = currentPly > 0 ? plies[currentPly - 1] || null : null;
   const activeFen = sandboxFen || currentParsed?.fen || startFen;
 
-  // Stage-2 Live Stockfish Deepening (depth 18) when paused on a move or in Sandbox
+  // Stage-2 Live Stockfish Deepening
   useEffect(() => {
     if (analyzing || isCascading) return;
     setLiveEval(null);
@@ -349,13 +374,11 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
     };
   }, [activeFen, analyzing, isCascading]);
 
-  // Compute legal targets for selected piece
   const legalTargets = useMemo(() => {
     if (!selectedSquare) return [];
     try {
       const c = new Chess(activeFen);
-      const moves = c.moves({ square: selectedSquare as Square, verbose: true });
-      return moves.map((m) => m.to);
+      return c.moves({ square: selectedSquare as Square, verbose: true }).map((m) => m.to);
     } catch {
       return [];
     }
@@ -379,7 +402,8 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
           playSoundForMove({
             captured: Boolean(mv.captured),
             isCastle: mv.san.startsWith('O-O'),
-            isCheck: mv.san.includes('+') || mv.san.includes('#'),
+            isMate: mv.san.includes('#'),
+            isCheck: mv.san.includes('+') && !mv.san.includes('#'),
           });
           return;
         }
@@ -433,6 +457,7 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [currentPly, sandboxFen, activeSheet]);
 
+  // Telemetry values
   const displayCp =
     sandboxFen && liveEval
       ? liveEval.cp
@@ -448,9 +473,10 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
         ? liveEval.mate
         : currentAnalyzed?.mateAfter;
 
-  const whiteBarPct = Math.max(8, Math.min(92, cpToWinProb(displayCp)));
-  const evalBarHeight = orientation === 'w' ? whiteBarPct : 100 - whiteBarPct;
+  const whitePct = Math.max(7, Math.min(93, cpToExpectedPoints(displayCp) * 100));
   const evalText = formatEval(displayCp, displayMate);
+  const whiteAdv = displayCp >= 0;
+  const depthVal = (!isCascading && liveEval?.depth) || report?.depth || 12;
 
   const boardArrow: [string, string] | null = useMemo(() => {
     if (isCascading) return null;
@@ -470,6 +496,11 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
     return null;
   }, [isCascading, sandboxFen, liveEval, currentAnalyzed]);
 
+  const onBoardBadge =
+    !isCascading && !sandboxFen && currentAnalyzed
+      ? { square: currentAnalyzed.to, quality: currentAnalyzed.quality }
+      : null;
+
   const topColor: PieceColor = orientation === 'w' ? 'b' : 'w';
   const bottomColor: PieceColor = orientation;
   const playerInfo = (c: PieceColor) =>
@@ -488,26 +519,13 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
         (currentAnalyzed.quality === 'blunder' || currentAnalyzed.quality === 'mistake')
     );
 
-  const timelineSlots = useMemo(() => {
-    if (!report || report.moves.length === 0) return [];
-    const total = report.moves.length;
-    if (total <= 24) return report.moves;
-    const step = total / 24;
-    const picked = new Map<number, (typeof report.moves)[number]>();
-    for (let i = 0; i < 24; i++) {
-      const idx = Math.min(total - 1, Math.floor(i * step));
-      picked.set(report.moves[idx].ply, report.moves[idx]);
-    }
-    for (const kp of report.keyMomentPlies) {
-      const m = report.moves.find((x) => x.ply === kp);
-      if (m) picked.set(kp, m);
-    }
-    return Array.from(picked.values()).sort((a, b) => a.ply - b.ply);
-  }, [report]);
+  // Key moment index badge for the Signature Key-Move button
+  const keyTotal = report?.keyMomentPlies.length || 0;
+  const currentKeyIdx = report ? report.keyMomentPlies.indexOf(currentPly) : -1;
 
   return (
     <div className="h-dvh w-full flex flex-col justify-between overflow-hidden px-4 pt-safe pb-safe relative z-10 view-enter">
-      {/* 1. Ultra-Clean Header (NO Sound Icon) */}
+      {/* 1. Compact Header (NO sound icon) */}
       <header className="flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <button
@@ -571,9 +589,61 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
         </div>
       </header>
 
+      {/* 2. Sleek Top Horizontal Move Ribbon (All Moves Visible & Clickable) */}
+      <div className="mt-1.5 shrink-0">
+        <div
+          ref={ribbonContainerRef}
+          className="lg-nested rounded-full px-1.5 py-1 flex items-center gap-1 overflow-x-auto no-scrollbar"
+          role="list"
+          aria-label="Лента ходов партии"
+        >
+          <button
+            ref={(el) => {
+              ribbonItemRefs.current[0] = el;
+            }}
+            type="button"
+            onClick={() => animateToPly(0)}
+            className={`px-2.5 py-1 rounded-full text-[11px] whitespace-nowrap shrink-0 transition-all ${
+              !sandboxFen && currentPly === 0
+                ? 'bg-ac-soft text-ac border border-ac font-medium'
+                : 'text-[#6c7382] hover:text-[#a5acb9]'
+            }`}
+          >
+            Старт
+          </button>
+
+          {plies.map((p) => {
+            const am = analyzedMap.get(p.ply);
+            const active = !sandboxFen && currentPly === p.ply;
+            const showIcon = am && NOTABLE_RIBBON_QUALITIES.has(am.quality);
+            return (
+              <button
+                key={p.ply}
+                ref={(el) => {
+                  ribbonItemRefs.current[p.ply] = el;
+                }}
+                type="button"
+                onClick={() => animateToPly(p.ply)}
+                className={`px-2 py-1 rounded-full text-[11.5px] tnums whitespace-nowrap shrink-0 flex items-center gap-1 transition-all ${
+                  active
+                    ? 'bg-ac-soft text-[#f3f5f9] border border-ac font-medium'
+                    : 'text-[#a5acb9] hover:text-[#f3f5f9]'
+                }`}
+              >
+                {p.color === 'w' && (
+                  <span className="text-[#6c7382] text-[10.5px]">{p.moveNumber}.</span>
+                )}
+                <span>{p.san}</span>
+                {showIcon && <MoveBadgeIcon quality={am.quality} size={13} />}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Subtle Stockfish Scan Progress Hairline */}
       {analyzing && scanProgress && (
-        <div className="h-[2px] w-full rounded-full overflow-hidden bg-white/[0.06] shrink-0">
+        <div className="h-[2px] w-full rounded-full overflow-hidden bg-white/[0.06] shrink-0 mt-1">
           <div
             className="h-full bg-ac transition-all duration-200"
             style={{
@@ -583,12 +653,39 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
         </div>
       )}
 
-      {/* 2. Center Stage: Players + Vertical Eval Bar + Animated Graphite Board */}
-      <div className="space-y-1.5 shrink-0 my-auto py-1">
+      {/* 3. Center Stage: Horizontal Eval Bar ABOVE Full-Width Board + Compact Player Bars */}
+      <div className="w-full max-w-[min(100%,51dvh)] mx-auto space-y-1.5 shrink-0 my-auto py-1">
+        {/* Top Horizontal Stockfish Evaluation Bar (Clean Centipawn Score on Dominant Side) */}
+        <div className="h-[20px] w-full rounded-full overflow-hidden relative flex bg-[#161922] border border-white/[0.1] shadow-inner">
+          {/* White Side Fill */}
+          <div
+            className="h-full transition-all duration-350 ease-out"
+            style={{
+              width: `${whitePct}%`,
+              background: 'linear-gradient(90deg, #dce1ec 0%, #f3f5f9 100%)',
+            }}
+          />
+          {/* Subtle Champagne 0.0 Midpoint Hairline */}
+          <div
+            className="absolute top-0 bottom-0 left-1/2 w-[1.5px] -translate-x-1/2 pointer-events-none"
+            style={{ background: 'rgba(200, 169, 110, 0.75)' }}
+          />
+          {/* Crisp High-Contrast Centipawn Readout (always strictly on dominant side, zero overlap) */}
+          <div className="absolute inset-0 px-2.5 flex items-center justify-between text-[11px] font-semibold tnums pointer-events-none">
+            <span style={{ color: '#0a0b0e', opacity: whiteAdv ? 1 : 0 }}>
+              {evalText}
+            </span>
+            <span style={{ color: '#f3f5f9', opacity: !whiteAdv ? 1 : 0 }}>
+              {evalText}
+            </span>
+          </div>
+        </div>
+
+        {/* Top Player Row */}
         <div className="flex items-center justify-between px-0.5 text-xs">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0">
             <span
-              className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-medium shrink-0 ${
+              className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-medium shrink-0 ${
                 topPlayer.isUser
                   ? 'text-ac bg-ac-soft border border-ac'
                   : 'bg-[#191d26] border border-white/[0.08] text-[#a5acb9]'
@@ -615,49 +712,31 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
           )}
         </div>
 
-        <div className="flex items-stretch gap-2">
-          <div className="w-2 rounded-full overflow-hidden flex flex-col justify-end relative shrink-0 bg-[#161922] border border-white/[0.07]">
-            <div
-              className="w-full transition-all duration-300 ease-out rounded-full"
-              style={{
-                height: `${evalBarHeight}%`,
-                background:
-                  orientation === 'w'
-                    ? 'linear-gradient(180deg, #f3f5f9 0%, #cfd5e2 100%)'
-                    : 'linear-gradient(180deg, #333949 0%, #1c202a 100%)',
-              }}
-            />
-            <div
-              className="absolute inset-x-0 top-1/2 h-px"
-              style={{ background: 'rgba(200, 169, 110, 0.55)' }}
-            />
-          </div>
+        {/* Full-Width Pure Graphite Animated Board */}
+        <ChessBoard
+          fen={activeFen}
+          orientation={orientation}
+          lastMove={
+            sandboxFen
+              ? sandboxLast
+              : currentParsed
+                ? [currentParsed.from, currentParsed.to]
+                : null
+          }
+          isBlunder={isBlunderMove}
+          moveBadge={onBoardBadge}
+          arrow={boardArrow}
+          selectedSquare={selectedSquare}
+          legalTargets={legalTargets}
+          animationMs={boardAnimMs}
+          onSquareClick={handleSquareClick}
+        />
 
-          <div className="flex-1 min-w-0">
-            <ChessBoard
-              fen={activeFen}
-              orientation={orientation}
-              lastMove={
-                sandboxFen
-                  ? sandboxLast
-                  : currentParsed
-                    ? [currentParsed.from, currentParsed.to]
-                    : null
-              }
-              isBlunder={isBlunderMove}
-              arrow={boardArrow}
-              selectedSquare={selectedSquare}
-              legalTargets={legalTargets}
-              animationMs={boardAnimMs}
-              onSquareClick={handleSquareClick}
-            />
-          </div>
-        </div>
-
+        {/* Bottom Player Row */}
         <div className="flex items-center justify-between px-0.5 text-xs">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0">
             <span
-              className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-medium shrink-0 ${
+              className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-medium shrink-0 ${
                 bottomPlayer.isUser
                   ? 'text-ac bg-ac-soft border border-ac'
                   : 'bg-[#191d26] border border-white/[0.08] text-[#a5acb9]'
@@ -669,27 +748,35 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
             <span className="tnums text-[#6c7382]">{bottomPlayer.rating}</span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          {currentParsed?.isMate && !sandboxFen ? (
+            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#3a1418]/90 text-[#f08282] border border-[#d15a5a]/60">
+              Мат · {currentParsed.san}
+            </span>
+          ) : (
             <span className="text-[11px] tnums text-[#6c7382]">
-              SF19 · d{(!isCascading && liveEval?.depth) || report?.depth || 12}
+              {sandboxFen
+                ? liveEval?.bestSan
+                  ? `Лучше: ${liveEval.bestSan}`
+                  : 'Живой расчёт'
+                : currentAnalyzed?.pvSan
+                  ? currentAnalyzed.pvSan
+                  : ''}
             </span>
-            <span className="tnums px-2.5 py-0.5 rounded-full text-xs font-medium bg-ac-soft text-ac border border-ac">
-              {evalText}
-            </span>
-          </div>
+          )}
         </div>
       </div>
 
-      {/* 3. Level-1 Move Strip (Ultra-Dry, Crisp, Fixed Compact Height) */}
-      <div className="lg-card p-3.5 space-y-2 shrink-0">
+      {/* 4. Level-1 Move Strip with Bespoke Quality Icon */}
+      <div className="lg-card p-3 space-y-1.5 shrink-0">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <span
-              className="micro-dot"
-              style={{
-                background: sandboxFen ? 'var(--ac)' : moveMeta ? moveMeta.dot : 'var(--info)',
-              }}
-            />
+            {sandboxFen ? (
+              <span className="micro-dot bg-ac" />
+            ) : currentAnalyzed ? (
+              <MoveBadgeIcon quality={currentAnalyzed.quality} size={19} />
+            ) : (
+              <span className="micro-dot bg-[#7893b0]" />
+            )}
             <span className="text-[13px] font-semibold tnums text-[#f3f5f9] truncate">
               {sandboxFen
                 ? 'Свой вариант'
@@ -707,15 +794,17 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
               ? liveEval?.bestSan
                 ? `Лучше: ${liveEval.bestSan}`
                 : 'Считает...'
-              : currentAnalyzed?.bestMoveSan && currentAnalyzed.bestMoveSan !== currentAnalyzed.san
-                ? `Лучше: ${currentAnalyzed.bestMoveSan}`
-                : currentAnalyzed
-                  ? 'Точный ход'
-                  : ''}
+              : currentParsed?.isMate
+                ? 'Мат'
+                : currentAnalyzed?.bestMoveSan && currentAnalyzed.bestMoveSan !== currentAnalyzed.san
+                  ? `Лучше: ${currentAnalyzed.bestMoveSan}`
+                  : currentAnalyzed
+                    ? `Точный · d${depthVal}`
+                    : ''}
           </span>
         </div>
 
-        <p className="text-[12.5px] leading-[1.42] text-[#cfd5e2] min-h-[35px] line-clamp-2">
+        <p className="text-[12.5px] leading-[1.4] text-[#cfd5e2] min-h-[34px] line-clamp-2">
           {sandboxFen
             ? liveEval
               ? `Оценка ветки: ${evalText}. Сильнейший ответ по Stockfish — ${liveEval.bestSan || 'нет ходов'}.`
@@ -724,36 +813,11 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
               ? currentAnalyzed.aiNote
               : analyzing
                 ? 'Stockfish 19 разбирает партию — можно уже листать ходы или двигать фигуры на доске.'
-                : 'Нажми «Ключевой ход», чтобы быстро прокрутить партию прямо до решающего момента.'}
+                : 'Нажми «Ключевой», чтобы быстро прокрутить ходы прямо к решающему моменту.'}
         </p>
-
-        {timelineSlots.length > 0 && (
-          <div className="flex items-center gap-[3px] pt-0.5">
-            {timelineSlots.map((slot) => {
-              const active = !sandboxFen && slot.ply === currentPly;
-              return (
-                <button
-                  key={slot.ply}
-                  type="button"
-                  onClick={() => animateToPly(slot.ply)}
-                  className="flex-1 h-1.5 rounded-full transition-all"
-                  style={{
-                    background: active
-                      ? 'var(--ac)'
-                      : slot.isKeyMoment
-                        ? qualityMeta(slot.quality).dot
-                        : 'rgba(255,255,255,0.12)',
-                    opacity: active ? 1 : 0.72,
-                  }}
-                  title={`${slot.moveNumber}${slot.color === 'w' ? '.' : '...'}${slot.san}`}
-                />
-              );
-            })}
-          </div>
-        )}
       </div>
 
-      {/* 4. Fixed Thumb-Reachable Bottom Controls */}
+      {/* 5. Upgraded Thumb-Reachable Bottom Controls with Champagne Glass Key-Move Button */}
       <div className="grid grid-cols-12 gap-2 shrink-0 pt-2">
         <button
           type="button"
@@ -768,10 +832,15 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
         <button
           type="button"
           onClick={jumpNextKeyMoment}
-          className="col-span-5 lg-btn-primary h-12 text-xs flex items-center justify-center gap-1.5"
+          className="col-span-5 lg-btn-key h-12 px-2.5 text-xs flex items-center justify-center gap-1.5"
         >
-          <span>Ключевой ход</span>
-          <IconArrowRight size={14} />
+          <IconSpark size={14} className="text-ac shrink-0" />
+          <span className="truncate">Ключевой</span>
+          {keyTotal > 0 && (
+            <span className="tnums text-[10.5px] px-1.5 py-0.5 rounded-full bg-black/30 border border-[#C8A96E]/30 text-[#e8cf9d] shrink-0">
+              {currentKeyIdx >= 0 ? `${currentKeyIdx + 1}/${keyTotal}` : keyTotal}
+            </span>
+          )}
         </button>
 
         <button

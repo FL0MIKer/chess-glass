@@ -1,15 +1,22 @@
 /**
- * Real studio-recorded acoustic wooden chess sounds (Lichess Standard sound pack)
- * decoded into Web Audio API AudioBuffers for zero-latency playback even during
- * fast-forward key-moment animations. 100% offline-cached in PWA.
+ * Real studio-recorded acoustic wooden chess sounds (Lichess Standard + Woodland Check)
+ * decoded into Web Audio API AudioBuffers for zero-latency playback.
+ * 100% offline-cached in PWA.
  */
 
-export type ChessSoundKind = 'move' | 'capture' | 'check' | 'castle' | 'success' | 'error';
+export type ChessSoundKind =
+  | 'move'
+  | 'capture'
+  | 'check'
+  | 'checkmate'
+  | 'castle'
+  | 'success'
+  | 'error';
 
 const SOUND_FILES: Record<'move' | 'capture' | 'check' | 'success' | 'error', string> = {
   move: 'sounds/Move.mp3',
   capture: 'sounds/Capture.mp3',
-  check: 'sounds/GenericNotify.mp3',
+  check: 'sounds/Check.mp3',
   success: 'sounds/Confirmation.mp3',
   error: 'sounds/Error.mp3',
 };
@@ -113,7 +120,7 @@ export function playChessSound(
   opts?: { soft?: boolean }
 ): void {
   if (!soundEnabledFlag) return;
-  const volScale = opts?.soft ? 0.55 : 1.0;
+  const volScale = opts?.soft ? 0.52 : 1.0;
 
   switch (kind) {
     case 'move':
@@ -123,19 +130,23 @@ export function playChessSound(
       playDecoded('capture', { volume: 0.85 * volScale, rate: 0.98 + Math.random() * 0.04 });
       break;
     case 'castle':
-      // Authentic double acoustic wooden move tap for king + rook
       playDecoded('move', { volume: 0.72 * volScale, delaySec: 0, rate: 0.97 });
       playDecoded('move', { volume: 0.82 * volScale, delaySec: 0.09, rate: 1.03 });
       break;
     case 'check':
-      playDecoded('capture', { volume: 0.75 * volScale, delaySec: 0 });
-      playDecoded('check', { volume: 0.5 * volScale, delaySec: 0.025 });
+      // Clean studio-recorded woodland acoustic wooden check (no alarm beep!)
+      playDecoded('check', { volume: 0.84 * volScale, rate: 1.0 });
+      break;
+    case 'checkmate':
+      // Crisp wooden check impact followed by calm warm confirmation chime
+      playDecoded('check', { volume: 0.86 * volScale, delaySec: 0 });
+      playDecoded('success', { volume: 0.56 * volScale, delaySec: 0.13, rate: 0.96 });
       break;
     case 'success':
-      playDecoded('success', { volume: 0.65 * volScale });
+      playDecoded('success', { volume: 0.62 * volScale });
       break;
     case 'error':
-      playDecoded('error', { volume: 0.6 * volScale });
+      playDecoded('error', { volume: 0.58 * volScale });
       break;
   }
 }
