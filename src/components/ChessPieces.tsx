@@ -5,175 +5,139 @@ interface ChessPieceProps {
 }
 
 /**
- * Tactile architectural Staunton SVG pieces balanced for dark warm-slate boards (#3A404D / #222630).
- * White: warm ivory gradient with slate inner lines.
- * Black: dense solid obsidian gradient (never hollow outlines) with crisp silver rim & shadow.
+ * Neo Minimal — pure flat 2D modern chess pieces crafted for dark warm-slate boards (#3A404D / #222630).
+ * Zero 3D gradients or gloss, seamless monolithic silhouettes, minimal internal accents (0–1 per piece),
+ * and a subtle exterior separation rim on Black pieces so they stay bold and legible on dark squares.
  */
 export const ChessPieceSvg: React.FC<ChessPieceProps> = React.memo(({ code }) => {
   const isW = code === code.toUpperCase();
   const type = code.toLowerCase();
-  const gradId = isW ? 'cg-piece-w' : 'cg-piece-b';
-  const stroke = isW ? '#1d212b' : 'rgba(232, 236, 245, 0.78)';
-  const inner = isW ? '#464d5e' : 'rgba(210, 216, 230, 0.44)';
-  const sw = isW ? 1.3 : 1.35;
+
+  const fill = isW ? '#f3f0e8' : '#171b25';
+  const outer = isW ? '#161a24' : 'rgba(216, 226, 244, 0.58)';
+  const outerW = isW ? 5.2 : 3.6;
+  const innerRim = isW ? null : '#0e1118';
+  const det = isW ? '#222836' : 'rgba(226, 232, 245, 0.85)';
+
+  const renderSilhouette = () => {
+    switch (type) {
+      case 'p':
+        return (
+          <>
+            <circle cx="50" cy="32.5" r="14.2" />
+            <path d="M 33.5 47.5 Q 50 45 66.5 47.5 C 68.5 48.3 68.5 52.2 66.2 53 Q 50 55 33.8 53 C 31.5 52.2 31.5 48.3 33.5 47.5 Z" />
+            <path d="M 37.5 52 C 35 64 27.5 72 22 81 L 78 81 C 72.5 72 65 64 62.5 52 Z" />
+            <path d="M 20.5 80.5 L 79.5 80.5 C 82 80.5 83.5 82.6 83.5 85.2 C 83.5 88 81.5 90 78.2 90 L 21.8 90 C 18.5 90 16.5 88 16.5 85.2 C 16.5 82.6 18 80.5 20.5 80.5 Z" />
+          </>
+        );
+      case 'r':
+        return (
+          <>
+            <path d="M 22 18.5 L 35 18.5 L 35 28 L 42.5 28 L 42.5 18.5 L 57.5 18.5 L 57.5 28 L 65 28 L 65 18.5 L 78 18.5 L 78 34.5 L 69.5 41.5 L 30.5 41.5 L 22 34.5 Z" />
+            <path d="M 31 41 L 69 41 L 73 73 L 27 73 Z" />
+            <path d="M 21.5 72.5 L 78.5 72.5 L 81 80.5 L 19 80.5 Z" />
+            <path d="M 18 80 L 82 80 C 84.5 80 86 82.3 86 85.2 C 86 88 84 90 80.5 90 L 19.5 90 C 16 90 14 88 14 85.2 C 14 82.3 15.5 80 18 80 Z" />
+          </>
+        );
+      case 'b':
+        return (
+          <>
+            <circle cx="50" cy="16" r="5.5" />
+            <path d="M 50 21 C 31.5 30 26.5 48.5 34.5 63.5 C 36 66 37.5 67 38 69 L 62 69 C 62.5 67 64 66 65.5 63.5 C 73.5 48.5 68.5 30 50 21 Z" />
+            <path d="M 32.5 66.5 Q 50 63.8 67.5 66.5 C 69.5 67.4 69.5 71.4 67.5 72.4 Q 50 74.8 32.5 72.4 C 30.5 71.4 30.5 67.4 32.5 66.5 Z" />
+            <path d="M 34 72 C 30.5 77 24.5 79 19 82 C 16.8 83.5 16.8 88 20.5 90 L 79.5 90 C 83.2 88 83.2 83.5 81 82 C 75.5 79 69.5 77 66 72 Z" />
+          </>
+        );
+      case 'n':
+        return (
+          <>
+            <path d="M 23.5 81 C 24 67.5 37.5 61 42.5 51.8 C 36 52.5 30.5 56 23.8 56.5 C 19.2 56.8 15.8 53 17.5 47.8 C 20 40.5 28 31 35.8 24.8 L 37.5 14 C 42.5 14.5 46.8 18.2 49.5 21.5 C 52.8 18 56.2 15.5 59.5 15.8 C 60 19.5 58.8 22.8 57.5 24.8 C 73 30.8 82 48.5 78 81 Z" />
+            <path d="M 19 80.5 L 81 80.5 C 83.5 80.5 85 82.6 85 85.2 C 85 88 83 90 79.8 90 L 20.2 90 C 17 90 15 88 15 85.2 C 15 82.6 16.5 80.5 19 80.5 Z" />
+          </>
+        );
+      case 'q':
+        return (
+          <>
+            <circle cx="15" cy="27.5" r="5" />
+            <circle cx="31" cy="19" r="5" />
+            <circle cx="50" cy="14.5" r="5.5" />
+            <circle cx="69" cy="19" r="5" />
+            <circle cx="85" cy="27.5" r="5" />
+            <path d="M 24.5 67 L 15.5 31 L 31.8 49.5 L 31.2 22.5 L 44 47.5 L 50 18.5 L 56 47.5 L 68.8 22.5 L 68.2 49.5 L 84.5 31 L 75.5 67 Z" />
+            <path d="M 23.5 65.5 Q 50 61.5 76.5 65.5 L 74.5 74 Q 50 70.5 25.5 74 Z" />
+            <path d="M 24.5 73.5 Q 50 70 75.5 73.5 L 80 82.8 C 81 87 79 90 75 90 L 25 90 C 21 90 19 87 20 82.8 Z" />
+          </>
+        );
+      case 'k':
+        return (
+          <>
+            <path d="M 46.2 7 L 53.8 7 L 53.8 13.5 L 61.8 13.5 L 61.8 20 L 53.8 20 L 53.8 27.5 L 46.2 27.5 L 46.2 20 L 38.2 20 L 38.2 13.5 L 46.2 13.5 Z" />
+            <path d="M 50 24.5 C 39.5 30 38.5 45 43.5 66 L 56.5 66 C 61.5 45 60.5 30 50 24.5 Z" />
+            <path d="M 25.5 66.5 C 19 60 13.5 51.5 14.8 40 C 16 27 32.5 23 45 35.5 L 50 44 L 55 35.5 C 67.5 23 84 27 85.2 40 C 86.5 51.5 81 60 74.5 66.5 Z" />
+            <path d="M 24 65.5 Q 50 61.5 76 65.5 L 74.5 74 Q 50 70.5 25.5 74 Z" />
+            <path d="M 24.5 73.5 Q 50 70 75.5 73.5 L 80 82.8 C 81 87 79 90 75 90 L 25 90 C 21 90 19 87 20 82.8 Z" />
+          </>
+        );
+      default:
+        return null;
+    }
+  };
+
+  const renderDetails = () => {
+    switch (type) {
+      case 'r':
+        return <line x1="27" y1="35" x2="73" y2="35" strokeWidth="2.4" strokeLinecap="round" />;
+      case 'b':
+        return <line x1="62" y1="31" x2="48.5" y2="46.5" strokeWidth="4.8" strokeLinecap="round" />;
+      case 'n':
+        return <circle cx="36.2" cy="35.8" r="2.9" stroke="none" />;
+      case 'q':
+        return <path d="M 28 69.5 Q 50 66.2 72 69.5" fill="none" strokeWidth="2.5" strokeLinecap="round" />;
+      case 'k':
+        return (
+          <>
+            <line x1="50" y1="40" x2="50" y2="60" strokeWidth="2.6" strokeLinecap="round" />
+            <path d="M 28 69.5 Q 50 66.2 72 69.5" fill="none" strokeWidth="2.5" strokeLinecap="round" />
+          </>
+        );
+      default:
+        return null;
+    }
+  };
+
+  const silhouette = renderSilhouette();
+  const details = renderDetails();
 
   return (
     <svg
-      viewBox="0 0 45 45"
-      className="w-[85%] h-[85%] relative z-[2] pointer-events-none select-none"
+      viewBox="0 0 100 100"
+      className="w-[88%] h-[88%] relative z-[2] pointer-events-none select-none"
       style={{
-        filter: isW
-          ? 'drop-shadow(0 2.5px 3.5px rgba(0, 0, 0, 0.5))'
-          : 'drop-shadow(0 2.5px 4px rgba(0, 0, 0, 0.65))',
+        filter: 'drop-shadow(0 1.5px 2px rgba(0, 0, 0, 0.34))',
       }}
     >
-      <defs>
-        <linearGradient id="cg-piece-w" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#faf8f3" />
-          <stop offset="65%" stopColor="#ece8df" />
-          <stop offset="100%" stopColor="#d8d3c8" />
-        </linearGradient>
-        <linearGradient id="cg-piece-b" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#262b38" />
-          <stop offset="55%" stopColor="#161922" />
-          <stop offset="100%" stopColor="#0d0f15" />
-        </linearGradient>
-      </defs>
-
-      {type === 'k' && (
-        <>
-          <path d="M22.5 11.6V6M20 8h5" stroke={stroke} strokeWidth={sw + 0.2} strokeLinecap="round" />
-          <path
-            d="M22.5 25s4.5-7.5 3-10.5c0 0-1-2.5-3-2.5s-3 2.5-3 2.5c-1.5 3 3 10.5 3 10.5z"
-            fill={`url(#${gradId})`}
-            stroke={stroke}
-            strokeWidth={sw}
-            strokeLinejoin="round"
-          />
-          <path
-            d="M12.5 37c5.5 3.5 14.5 3.5 20 0v-7s9-4.5 6-10.5c-4-6.5-13.5-3.5-16 4V27v-3.5c-2.5-7.5-12-10.5-16-4-3 6 6 10.5 6 10.5v7z"
-            fill={`url(#${gradId})`}
-            stroke={stroke}
-            strokeWidth={sw}
-            strokeLinejoin="round"
-          />
-          <path
-            d="M12.5 30c5.5-3 14.5-3 20 0M12.5 33.5c5.5-3 14.5-3 20 0"
-            stroke={inner}
-            strokeWidth={1.15}
-            fill="none"
-          />
-        </>
+      {/* Pure Flat 2D Exterior Silhouette Outline */}
+      <g
+        fill={outer}
+        stroke={outer}
+        strokeWidth={outerW}
+        strokeLinejoin="round"
+        strokeLinecap="round"
+      >
+        {silhouette}
+      </g>
+      {innerRim && (
+        <g fill={innerRim} stroke={innerRim} strokeWidth={1.5} strokeLinejoin="round">
+          {silhouette}
+        </g>
       )}
-
-      {type === 'q' && (
-        <>
-          <circle cx="6.5" cy="12" r="2.2" fill={`url(#${gradId})`} stroke={stroke} strokeWidth={sw} />
-          <circle cx="14.5" cy="9" r="2.2" fill={`url(#${gradId})`} stroke={stroke} strokeWidth={sw} />
-          <circle cx="22.5" cy="8" r="2.2" fill={`url(#${gradId})`} stroke={stroke} strokeWidth={sw} />
-          <circle cx="30.5" cy="9" r="2.2" fill={`url(#${gradId})`} stroke={stroke} strokeWidth={sw} />
-          <circle cx="38.5" cy="12" r="2.2" fill={`url(#${gradId})`} stroke={stroke} strokeWidth={sw} />
-          <path
-            d="M9 26c8.5-1.5 21-1.5 27 0l2.5-12.5L31 25l-.3-14.1-5.2 13.6-3-14.5-3 14.5-5.2-13.6L14 25 6.5 13.5 9 26z"
-            fill={`url(#${gradId})`}
-            stroke={stroke}
-            strokeWidth={sw}
-            strokeLinejoin="round"
-          />
-          <path
-            d="M9 26c0 2 1.5 2 2.5 4 1 1.5 1 1 .5 3.5-1.5 1-1.5 2.5-1.5 2.5-1.5 1.5.5 2.5.5 2.5 6.5 1 16.5 1 23 0 0 0 1.5-1 0-2.5 0 0 .5-1.5-1-2.5-.5-2.5-.5-2 .5-3.5 1-2 2.5-2 2.5-4-8.5-1.5-18.5-1.5-27 0z"
-            fill={`url(#${gradId})`}
-            stroke={stroke}
-            strokeWidth={sw}
-            strokeLinejoin="round"
-          />
-          <path
-            d="M11.5 30c3.5-1 18.5-1 22 0M12 33.5c6-1 15-1 21 0"
-            stroke={inner}
-            strokeWidth={1.15}
-            fill="none"
-          />
-        </>
-      )}
-
-      {type === 'r' && (
-        <>
-          <path
-            d="M9 39h27v-3H9v3zM12 36v-4h21v4H12zM11 14V9h4v2h5V9h5v2h5V9h4v5"
-            fill={`url(#${gradId})`}
-            stroke={stroke}
-            strokeWidth={sw}
-            strokeLinejoin="round"
-          />
-          <path
-            d="M34 14l-3 3H14l-3-3"
-            fill={`url(#${gradId})`}
-            stroke={stroke}
-            strokeWidth={sw}
-            strokeLinejoin="round"
-          />
-          <path
-            d="M31 17v12.5H14V17"
-            fill={`url(#${gradId})`}
-            stroke={stroke}
-            strokeWidth={sw}
-            strokeLinejoin="round"
-          />
-          <path
-            d="M31 29.5l1.5 2.5h-20l1.5-2.5"
-            fill={`url(#${gradId})`}
-            stroke={stroke}
-            strokeWidth={sw}
-            strokeLinejoin="round"
-          />
-          <path d="M14 17h17M14 29.5h17" stroke={inner} strokeWidth={1.15} />
-        </>
-      )}
-
-      {type === 'b' && (
-        <>
-          <g fill={`url(#${gradId})`} stroke={stroke} strokeWidth={sw} strokeLinejoin="round">
-            <path d="M9 36c3.4-.97 10.1.43 13.5-2 3.4 2.43 10.1 1.03 13.5 2 0 0 1.65.54 3 2-.68.97-1.65.99-3 .5-3.4-.97-10.1.46-13.5-1-3.4 1.46-10.1.03-13.5 1-1.35.49-2.32.47-3-.5 1.35-1.46 3-2 3-2z" />
-            <path d="M15 32c2.5 2.5 12.5 2.5 15 0 .5-1.5 0-2 0-2 0-2.5-2.5-4-2.5-4 5.5-1.5 6-11.5-5-15.5-11 4-10.5 14-5 15.5 0 0-2.5 1.5-2.5 4 0 0-.5.5 0 2z" />
-            <circle cx="22.5" cy="8" r="2.3" />
-          </g>
-          <path
-            d="M17.5 26h10M15 30h15M22.5 15.5v5M20 18h5"
-            stroke={inner}
-            strokeWidth={1.25}
-            strokeLinecap="round"
-          />
-        </>
-      )}
-
-      {type === 'n' && (
-        <>
-          <path
-            d="M22 10c10.5 1 16.5 8 16 29H15c0-9 10-6.5 8-21"
-            fill={`url(#${gradId})`}
-            stroke={stroke}
-            strokeWidth={sw}
-            strokeLinejoin="round"
-          />
-          <path
-            d="M24 18c.38 2.91-5.55 7.37-8 9-3 2-2.82 4.34-5 4-1.04-.94 1.41-3.04 0-3-1 0 .19 1.23-1 2-1 0-4 1-4-4 0-2 6-12 6-12s1.89-1.9 2-3.5c-.73-.99-.5-2-.5-3 1-1 3 2.5 3 2.5h2s.78-1.99 2.5-3c1 0 1 3 1 3"
-            fill={`url(#${gradId})`}
-            stroke={stroke}
-            strokeWidth={sw}
-            strokeLinejoin="round"
-          />
-          <circle cx="15" cy="15.5" r="1.2" fill={isW ? '#1d212b' : 'rgba(232,236,245,0.75)'} />
-        </>
-      )}
-
-      {type === 'p' && (
-        <path
-          d="M22.5 9c-2.21 0-4 1.79-4 4 0 .89.29 1.71.78 2.38C17.33 16.5 16 18.59 16 21c0 2.03.94 3.84 2.41 5.03-3 1.06-7.41 5.55-7.41 13.47h23c0-7.92-4.41-12.41-7.41-13.47 1.47-1.19 2.41-3 2.41-5.03 0-2.41-1.33-4.5-3.28-5.62.49-.67.78-1.49.78-2.38 0-2.21-1.79-4-4-4z"
-          fill={`url(#${gradId})`}
-          stroke={stroke}
-          strokeWidth={sw}
-          strokeLinecap="round"
-        />
+      {/* Pure Flat 2D Solid Fill */}
+      <g fill={fill}>{silhouette}</g>
+      {/* Minimal Crisp 2D Details */}
+      {details && (
+        <g fill={det} stroke={det}>
+          {details}
+        </g>
       )}
     </svg>
   );
