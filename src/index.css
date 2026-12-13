@@ -1,29 +1,38 @@
 @import "tailwindcss";
 
 :root {
+  /* 3-Tier Depth Hierarchy (Obsidian + Warm Champagne) */
   --bg: #0a0b0e;
   --surface: #12141a;
-  --text: #f3f5f9;
-  --text-2: #a5acb9;
-  --text-3: #6c7382;
-  --text-4: #464c5a;
+  --elevated: #1a1d26;
+  --hairline: rgba(255, 255, 255, 0.06);
+  --hairline-strong: rgba(255, 255, 255, 0.11);
 
-  /* 10% Accent: Champagne / Warm Brass */
-  --ac: #c8a96e;
-  --ac-rgb: 200, 169, 110;
-  --ac-soft: rgba(200, 169, 110, 0.14);
-  --ac-border: rgba(200, 169, 110, 0.30);
-  --ac-glow: rgba(200, 169, 110, 0.11);
+  /* WCAG AA+ Typography Scale */
+  --text: #f4f2ee;
+  --text-2: rgba(255, 255, 255, 0.72);
+  --text-3: rgba(255, 255, 255, 0.58);
+  --text-4: rgba(255, 255, 255, 0.36);
 
-  /* Pure Graphite Board */
-  --sq-light: #222631;
-  --sq-dark: #151820;
+  /* Warm Champagne Accent & Soft Ivory Primary CTA */
+  --ac: #dec088;
+  --ac-deep: #c8a96e;
+  --ac-rgb: 222, 192, 136;
+  --ac-soft: rgba(222, 192, 136, 0.13);
+  --ac-border: rgba(222, 192, 136, 0.28);
+  --ac-glow: rgba(222, 192, 136, 0.1);
+  --cta-bg: #efece6;
+  --cta-fg: #0d0e12;
 
-  /* Muted Status Micro-Dots */
-  --ok: #6ca186;
-  --warn: #c4a366;
-  --err: #ba6e6e;
-  --info: #7893b0;
+  /* Higher-Contrast Warm Slate Dark Board */
+  --sq-light: #3a404d;
+  --sq-dark: #222630;
+
+  /* Refined Muted Semantic Tokens */
+  --ok: #6ca889;
+  --warn: #d4ae62;
+  --err: #d16262;
+  --info: #7ca4cc;
 
   color-scheme: dark;
 }
@@ -58,103 +67,158 @@ body,
   scrollbar-width: none;
 }
 
-/* Liquid Glass Cards (26px) */
-.lg-card {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.056) 0%, rgba(255, 255, 255, 0.017) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.085);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    0 12px 32px rgba(0, 0, 0, 0.34);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
-  border-radius: 26px;
+/* Smooth Horizontal Edge Fade Mask for Ribbons & Filter Chips */
+.scroll-fade-x {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0px,
+    #000 14px,
+    #000 calc(100% - 14px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0px,
+    #000 14px,
+    #000 calc(100% - 14px),
+    transparent 100%
+  );
 }
 
-/* Nested Blocks (16px) */
+/* Level 2: Surface / Card (clean #12141A with subtle 0.06 hairline + faint top rim) */
+.lg-card {
+  background: linear-gradient(180deg, rgba(26, 29, 38, 0.72) 0%, rgba(18, 20, 26, 0.94) 100%);
+  border: 1px solid var(--hairline);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 10px 28px rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border-radius: 24px;
+}
+
+/* Grouped Section Container (Games list, Settings blocks) */
+.lg-group {
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  border-radius: 22px;
+  overflow: hidden;
+}
+
+/* Level 3: Elevated / Nested Interactive Surface */
 .lg-nested {
-  background: rgba(8, 9, 13, 0.56);
-  border: 1px solid rgba(255, 255, 255, 0.05);
+  background: rgba(26, 29, 38, 0.56);
+  border: 1px solid var(--hairline);
   border-radius: 16px;
 }
 
-/* Primary High-Contrast Light Button (15px) */
+/* Unified Soft Warm Ivory Primary CTA (#EFECE6 -> #0D0E12) */
 .lg-btn-primary {
-  background: #f3f5f9;
-  color: #0a0b0e;
+  background: var(--cta-bg);
+  color: var(--cta-fg);
   border-radius: 15px;
-  font-weight: 500;
-  transition: transform 130ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 130ms ease;
+  font-weight: 550;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    0 4px 16px rgba(0, 0, 0, 0.28);
+  transition: transform 130ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 130ms ease,
+    background-color 150ms ease;
 }
 .lg-btn-primary:hover {
-  opacity: 0.94;
+  background: #f5f3ee;
 }
 .lg-btn-primary:active {
-  transform: scale(0.97);
-  opacity: 0.9;
+  transform: scale(0.975);
+  opacity: 0.92;
 }
 .lg-btn-primary:disabled {
-  opacity: 0.45;
+  opacity: 0.4;
   pointer-events: none;
 }
 
-/* Secondary Translucent Glass Button (15px) */
-.lg-btn-glass {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.082) 0%, rgba(255, 255, 255, 0.026) 100%);
-  color: #f3f5f9;
-  border: 1px solid rgba(255, 255, 255, 0.095);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.13);
+/* Warm Champagne Hero CTA (#DEC088 -> #0D0E12) */
+.lg-btn-accent {
+  background: linear-gradient(180deg, #e5c994 0%, #d3b277 100%);
+  color: #0d0e12;
   border-radius: 15px;
-  transition: transform 130ms cubic-bezier(0.2, 0.8, 0.2, 1), background 160ms ease;
+  font-weight: 600;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 248, 232, 0.55),
+    0 6px 20px rgba(222, 192, 136, 0.16);
+  transition: transform 130ms cubic-bezier(0.2, 0.8, 0.2, 1), filter 150ms ease;
+}
+.lg-btn-accent:hover {
+  filter: brightness(1.04);
+}
+.lg-btn-accent:active {
+  transform: scale(0.975);
+}
+.lg-btn-accent:disabled {
+  opacity: 0.42;
+  pointer-events: none;
+}
+
+/* Secondary Translucent Elevated Glass Button */
+.lg-btn-glass {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.068) 0%, rgba(255, 255, 255, 0.025) 100%);
+  color: var(--text);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  border-radius: 15px;
+  transition: transform 130ms cubic-bezier(0.2, 0.8, 0.2, 1), background 160ms ease,
+    border-color 160ms ease;
 }
 .lg-btn-glass:hover {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.115) 0%, rgba(255, 255, 255, 0.042) 100%);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.1) 0%, rgba(255, 255, 255, 0.04) 100%);
+  border-color: rgba(255, 255, 255, 0.12);
 }
 .lg-btn-glass:active {
   transform: scale(0.97);
 }
 .lg-btn-glass:disabled {
-  opacity: 0.45;
+  opacity: 0.36;
   pointer-events: none;
 }
 
-/* Neutral Smoky Floating Glass Dock (999px) */
+/* Floating Smoky Neutral Glass Dock */
 .lg-dock {
-  background: rgba(16, 18, 24, 0.7);
-  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(18, 20, 26, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    0 14px 36px rgba(0, 0, 0, 0.56);
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 14px 38px rgba(0, 0, 0, 0.6);
   backdrop-filter: blur(28px) saturate(140%);
   -webkit-backdrop-filter: blur(28px) saturate(140%);
   border-radius: 999px;
 }
 
-/* Sliding Glass Pill Indicator */
+/* Sliding Glass Pill */
 .lg-pill {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.055) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.13);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.05) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15);
   border-radius: 999px;
   transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* Segmented Control Track */
 .lg-segment {
-  background: rgba(14, 16, 22, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.075);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.32);
   border-radius: 999px;
 }
 
 /* Bottom Sheet Glass */
 .lg-sheet {
-  background: linear-gradient(180deg, rgba(23, 26, 34, 0.96) 0%, rgba(11, 13, 18, 0.99) 100%);
-  border-top: 1px solid rgba(255, 255, 255, 0.14);
-  border-left: 1px solid rgba(255, 255, 255, 0.06);
-  border-right: 1px solid rgba(255, 255, 255, 0.06);
+  background: linear-gradient(180deg, #171a22 0%, #101218 100%);
+  border-top: 1px solid rgba(255, 255, 255, 0.11);
+  border-left: 1px solid var(--hairline);
+  border-right: 1px solid var(--hairline);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    0 -20px 60px rgba(0, 0, 0, 0.72);
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 -22px 60px rgba(0, 0, 0, 0.75);
   backdrop-filter: blur(32px);
   -webkit-backdrop-filter: blur(32px);
   border-radius: 28px 28px 0 0;
@@ -162,15 +226,19 @@ body,
 
 /* Glass Input */
 .lg-input {
-  background: rgba(8, 9, 13, 0.62);
-  border: 1px solid rgba(255, 255, 255, 0.085);
+  background: rgba(10, 11, 14, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 14px;
   color: var(--text);
   outline: none;
-  transition: border-color 180ms ease;
+  transition: border-color 180ms ease, background-color 180ms ease;
+}
+.lg-input::placeholder {
+  color: rgba(255, 255, 255, 0.36);
 }
 .lg-input:focus {
   border-color: var(--ac-border);
+  background: rgba(10, 11, 14, 0.85);
 }
 
 .micro-dot {
@@ -206,7 +274,7 @@ body,
 @keyframes fadeSlideUp {
   from {
     opacity: 0;
-    transform: translateY(7px);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
@@ -259,38 +327,6 @@ body,
   animation: pieceCaptureOut 150ms ease-out forwards;
 }
 
-/* Signature Liquid Glass Champagne Key-Move Button */
-.lg-btn-key {
-  background: linear-gradient(
-    180deg,
-    rgba(200, 169, 110, 0.28) 0%,
-    rgba(200, 169, 110, 0.11) 100%
-  );
-  color: #f6efe0;
-  border: 1px solid rgba(200, 169, 110, 0.46);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 245, 224, 0.34),
-    0 6px 20px rgba(200, 169, 110, 0.14);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border-radius: 15px;
-  font-weight: 500;
-  transition: transform 130ms cubic-bezier(0.2, 0.8, 0.2, 1), background 180ms ease,
-    border-color 180ms ease;
-}
-.lg-btn-key:hover {
-  background: linear-gradient(
-    180deg,
-    rgba(200, 169, 110, 0.35) 0%,
-    rgba(200, 169, 110, 0.16) 100%
-  );
-  border-color: rgba(200, 169, 110, 0.62);
-}
-.lg-btn-key:active {
-  transform: scale(0.97);
-}
-
-/* On-Board Move Badge Pop-in */
 @keyframes badgePopIn {
   0% {
     opacity: 0;
@@ -309,7 +345,6 @@ body,
   animation: badgePopIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-/* Checkmate Mated King Animation (Defeated tilt + crimson glass pulse ring) */
 @keyframes mateKingTilt {
   0% {
     transform: rotate(0deg) scale(1);
@@ -323,7 +358,7 @@ body,
 }
 .mate-king-defeat {
   animation: mateKingTilt 460ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  filter: drop-shadow(0 0 10px rgba(209, 90, 90, 0.55));
+  filter: drop-shadow(0 0 10px rgba(209, 98, 98, 0.55));
 }
 
 @keyframes matePulseRing {

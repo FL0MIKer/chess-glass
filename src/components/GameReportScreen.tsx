@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess, type Square } from 'chess.js';
-import type { AppSettings, ChessComGame, GameReport, PieceColor } from '../types';
+import type { AppSettings, ChessComGame, GameReport, MoveQuality, PieceColor } from '../types';
 import { saveReport } from '../lib/db';
 import { generateLevel1BatchNotes } from '../lib/gemini';
 import { playChessSound, preloadChessSounds } from '../lib/sound';
@@ -16,7 +16,7 @@ import { ChessBoard } from './ChessBoard';
 import { FigurineSan } from './FigurineSan';
 import { GameAiSheet } from './GameAiSheet';
 import {
-  IconArrowRight,
+  IconBolt,
   IconChart,
   IconChevronLeft,
   IconChevronRight,
@@ -60,6 +60,41 @@ const NOTABLE_RIBBON_QUALITIES = new Set([
   'miss',
   'blunder',
 ]);
+
+function moveCardTone(q: MoveQuality | null): { bar: string; bg: string } {
+  switch (q) {
+    case 'blunder':
+      return { bar: '#d16262', bg: 'rgba(209, 98, 98, 0.08)' };
+    case 'miss':
+      return { bar: '#cc746e', bg: 'rgba(204, 116, 110, 0.075)' };
+    case 'mistake':
+      return { bar: '#d0855a', bg: 'rgba(208, 133, 90, 0.075)' };
+    case 'inaccuracy':
+      return { bar: '#d4ae62', bg: 'rgba(212, 174, 98, 0.07)' };
+    case 'brilliant':
+      return { bar: '#5ec2b0', bg: 'rgba(94, 194, 176, 0.08)' };
+    case 'great':
+      return { bar: '#7ba9d9', bg: 'rgba(123, 169, 217, 0.07)' };
+    case 'best':
+      return { bar: '#6ca889', bg: 'rgba(108, 168, 137, 0.065)' };
+    case 'book':
+      return { bar: '#dec088', bg: 'rgba(222, 192, 136, 0.055)' };
+    default:
+      return { bar: 'rgba(255, 255, 255, 0.16)', bg: 'transparent' };
+  }
+}
+
+/** Strip redundant leading quality prefix AND trailing "Лучше было ..." when header & pill show them */
+function stripDuplicatePrefix(note: string, hasBestPill: boolean): string {
+  let out = note.replace(
+    /^(Зевок|Ошибка|Неточность|Упущенная возможность|Лучший ход|Отличный ход)\s*[:—-]\s*/i,
+    ''
+  );
+  if (hasBestPill) {
+    out = out.replace(/\s*Лучше было\s+[^\s.]+\.?\s*$/i, '').trim();
+  }
+  return out.replace(/^([а-яёa-z])/, (ch) => ch.toUpperCase());
+}
 
 export const GameReportScreen: React.FC<GameReportScreenProps> = ({
   game,
@@ -235,7 +270,6 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
     return () => cancelCascade();
   }, [cancelCascade]);
 
-  // Smoothly auto-center active move pill inside Move Ribbon container only
   useEffect(() => {
     const container = ribbonContainerRef.current;
     const el = ribbonItemRefs.current[currentPly];
@@ -248,7 +282,6 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
     }
   }, [currentPly, isCascading]);
 
-  // Auto-glide to first key moment when cached report exists
   const initialGlideDoneRef = useRef(false);
   useEffect(() => {
     if (validExisting && !initialGlideDoneRef.current) {
@@ -260,7 +293,6 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
     }
   }, [validExisting, plies.length, animateToPly]);
 
-  // Stage-1 Stockfish 19 scan if report missing or stale
   useEffect(() => {
     if (validExisting) return;
     const signal = { aborted: false };
@@ -299,7 +331,6 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
     };
   }, [game.id]);
 
-  // Level-1 Batch Gemini notes
   useEffect(() => {
     if (!report || report.aiBatchDone || aiTriggeredRef.current) return;
     const hasKey = settings.apiKeys.some((k) => k.key.trim().length > 0);
@@ -335,7 +366,6 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
   const currentParsed = currentPly > 0 ? plies[currentPly - 1] || null : null;
   const activeFen = sandboxFen || currentParsed?.fen || startFen;
 
-  // Stage-2 Live Stockfish Deepening
   useEffect(() => {
     if (analyzing || isCascading) return;
     setLiveEval(null);
@@ -423,6 +453,58 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
     }
   };
 
+  /** Preview the engine's recommended best move directly on the board when clicking the pill! */
+  const handlePreviewBestMove = () => {
+    cancelCascade();
+    try {
+      if (sandboxFen && liveEval?.bestUci && liveEval.bestUci.length >= 4) {
+        const c = new Chess(sandboxFen);
+        const mv = c.move({
+          from: liveEval.bestUci.slice(0, 2),
+          to: liveEval.bestUci.slice(2, 4),
+          promotion: (liveEval.bestUci[4] as 'q' | 'r' | 'b' | 'n') || 'q',
+        });
+        if (mv) {
+          setBoardAnimMs(210);
+          setSandboxFen(c.fen());
+          setSandboxLast([mv.from, mv.to]);
+          setSelectedSquare(null);
+          playSoundForMove({
+            captured: Boolean(mv.captured),
+            isCastle: mv.san.startsWith('O-O'),
+            isMate: mv.san.includes('#'),
+            isCheck: mv.san.includes('+') && !mv.san.includes('#'),
+          });
+        }
+        return;
+      }
+
+      if (currentAnalyzed && currentAnalyzed.bestMoveUci.length >= 4) {
+        const c = new Chess(currentAnalyzed.fenBefore);
+        const uci = currentAnalyzed.bestMoveUci;
+        const mv = c.move({
+          from: uci.slice(0, 2),
+          to: uci.slice(2, 4),
+          promotion: (uci[4] as 'q' | 'r' | 'b' | 'n') || 'q',
+        });
+        if (mv) {
+          setBoardAnimMs(220);
+          setSandboxFen(c.fen());
+          setSandboxLast([mv.from, mv.to]);
+          setSelectedSquare(null);
+          playSoundForMove({
+            captured: Boolean(mv.captured),
+            isCastle: mv.san.startsWith('O-O'),
+            isMate: mv.san.includes('#'),
+            isCheck: mv.san.includes('+') && !mv.san.includes('#'),
+          });
+        }
+      }
+    } catch {
+      // ignore
+    }
+  };
+
   const exitSandbox = () => {
     cancelCascade();
     setBoardAnimMs(210);
@@ -459,7 +541,7 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [currentPly, sandboxFen, activeSheet]);
 
-  // Eval Bar telemetry (strictly zero-overlap contrast on dominant side)
+  // Eval Bar telemetry
   const displayCp =
     sandboxFen && liveEval
       ? liveEval.cp
@@ -521,188 +603,220 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
         (currentAnalyzed.quality === 'blunder' || currentAnalyzed.quality === 'mistake')
     );
 
+  // Eval delta badge for current move (mover's perspective, e.g. -3.4)
+  const evalDeltaPawns = useMemo(() => {
+    if (sandboxFen || !currentAnalyzed) return null;
+    const beforeMover =
+      currentAnalyzed.color === 'w' ? currentAnalyzed.evalBefore : -currentAnalyzed.evalBefore;
+    const afterMover =
+      currentAnalyzed.color === 'w' ? currentAnalyzed.evalAfter : -currentAnalyzed.evalAfter;
+    const diff = (afterMover - beforeMover) / 100;
+    if (Math.abs(diff) < 0.35) return null;
+    return diff;
+  }, [sandboxFen, currentAnalyzed]);
+
+  const hasClickableBest = sandboxFen
+    ? Boolean(liveEval?.bestSan)
+    : Boolean(
+        !currentParsed?.isMate &&
+          currentAnalyzed?.bestMoveSan &&
+          currentAnalyzed.bestMoveSan !== currentAnalyzed.san
+      );
+
+  const cardTone = moveCardTone(sandboxFen ? null : currentAnalyzed?.quality ?? null);
+  const cleanMoveNote = currentAnalyzed?.aiNote
+    ? stripDuplicatePrefix(currentAnalyzed.aiNote, hasClickableBest)
+    : '';
+
   const keyTotal = report?.keyMomentPlies.length || 0;
   const currentKeyIdx = report ? report.keyMomentPlies.indexOf(currentPly) : -1;
   const sandboxTurnColor: PieceColor = activeFen.split(' ')[1] === 'b' ? 'b' : 'w';
 
   return (
     <div className="h-dvh w-full flex flex-col justify-between overflow-hidden pt-safe pb-safe relative z-10 view-enter">
-      {/* 1. Compact Header (NO sound icon) */}
-      <header className="px-3.5 flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <button
-            type="button"
-            onClick={() => {
-              cancelCascade();
-              onBack();
-            }}
-            className="w-9 h-9 rounded-full lg-btn-glass flex items-center justify-center shrink-0"
-            title="Назад к партиям"
-          >
-            <IconChevronLeft size={17} />
-          </button>
-          <div className="min-w-0">
-            <h1 className="text-[14.5px] font-semibold tracking-tight text-[#f3f5f9] truncate leading-tight">
-              {game.openingName}
-            </h1>
-            <p className="text-[11px] text-[#6c7382] tnums truncate mt-0.5">
-              {game.timeControl} · vs {game.opponentName}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => onSetActiveSheet('stats')}
-            className="h-9 px-3 rounded-full lg-btn-glass flex items-center gap-1.5 text-xs tnums"
-            title="Открыть сводку и график"
-          >
-            <span
-              className="micro-dot"
-              style={{
-                background: report
-                  ? report.userAccuracy >= 80
-                    ? 'var(--ok)'
-                    : report.userAccuracy >= 65
-                      ? 'var(--warn)'
-                      : 'var(--err)'
-                  : 'var(--ac)',
+      {/* Top Tight Stack: Header + Edge-Faded Move Ribbon */}
+      <div className="shrink-0 space-y-2">
+        {/* 1. Compact Header */}
+        <header className="px-3.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => {
+                cancelCascade();
+                onBack();
               }}
-            />
-            <span className="font-medium text-ac">
-              {report
-                ? `${report.userAccuracy.toFixed(1)}%`
-                : scanProgress
-                  ? `${Math.round((scanProgress.done / Math.max(1, scanProgress.total)) * 100)}%`
-                  : '...'}
-            </span>
-          </button>
+              className="w-9 h-9 rounded-full lg-btn-glass flex items-center justify-center shrink-0"
+              title="Назад к партиям"
+            >
+              <IconChevronLeft size={17} />
+            </button>
+            <div className="min-w-0">
+              <h1 className="text-[14.5px] font-semibold tracking-tight text-[#f4f2ee] truncate leading-tight">
+                {game.openingName}
+              </h1>
+              <p className="text-[11.5px] text-white/[0.58] tnums truncate mt-0.5">
+                {game.timeControl} · vs {game.opponentName}
+              </p>
+            </div>
+          </div>
 
-          <button
-            type="button"
-            onClick={() => onSetActiveSheet('ai')}
-            className="w-9 h-9 rounded-full lg-btn-glass flex items-center justify-center relative"
-            title="Обсудить партию с ИИ"
-          >
-            <IconSpark className="text-ac" size={16} />
-            <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-ac" />
-          </button>
-        </div>
-      </header>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => onSetActiveSheet('stats')}
+              className="h-9 px-3 rounded-full lg-btn-glass flex items-center gap-1.5 text-xs tnums"
+              title="Открыть сводку и график"
+            >
+              <span
+                className="micro-dot"
+                style={{
+                  background: report
+                    ? report.userAccuracy >= 80
+                      ? 'var(--ok)'
+                      : report.userAccuracy >= 65
+                        ? 'var(--warn)'
+                        : 'var(--err)'
+                    : 'var(--ac)',
+                }}
+              />
+              <span className="font-medium text-ac">
+                {report
+                  ? `${report.userAccuracy.toFixed(1)}%`
+                  : scanProgress
+                    ? `${Math.round((scanProgress.done / Math.max(1, scanProgress.total)) * 100)}%`
+                    : '...'}
+              </span>
+            </button>
 
-      {/* 2. Sleek Top Figurine Move Ribbon (Mini Piece Icons instead of N/B/R/Q/K letters!) */}
-      <div className="px-3.5 mt-1 shrink-0">
-        <div
-          ref={ribbonContainerRef}
-          className="lg-nested rounded-full px-1.5 py-1 flex items-center gap-1 overflow-x-auto no-scrollbar"
-          role="list"
-          aria-label="Лента ходов партии"
-        >
-          <button
-            ref={(el) => {
-              ribbonItemRefs.current[0] = el;
-            }}
-            type="button"
-            onClick={() => animateToPly(0)}
-            className={`px-2.5 py-1 rounded-full text-[11px] whitespace-nowrap shrink-0 transition-all ${
-              !sandboxFen && currentPly === 0
-                ? 'bg-ac-soft text-ac border border-ac font-medium'
-                : 'text-[#6c7382] hover:text-[#a5acb9]'
-            }`}
-          >
-            Старт
-          </button>
+            <button
+              type="button"
+              onClick={() => onSetActiveSheet('ai')}
+              className="w-9 h-9 rounded-full lg-btn-glass flex items-center justify-center relative"
+              title="Обсудить партию с ИИ"
+            >
+              <IconSpark className="text-ac" size={16} />
+              <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-ac" />
+            </button>
+          </div>
+        </header>
 
-          {plies.map((p) => {
-            const am = analyzedMap.get(p.ply);
-            const active = !sandboxFen && currentPly === p.ply;
-            const showIcon = am && NOTABLE_RIBBON_QUALITIES.has(am.quality);
-            return (
+        {/* 2. Edge-Faded Figurine Move Ribbon */}
+        <div className="px-3.5">
+          <div className="lg-nested rounded-full px-1 py-1 overflow-hidden">
+            <div
+              ref={ribbonContainerRef}
+              className="scroll-fade-x px-2 flex items-center gap-1 overflow-x-auto no-scrollbar"
+              role="list"
+              aria-label="Лента ходов партии"
+            >
               <button
-                key={p.ply}
                 ref={(el) => {
-                  ribbonItemRefs.current[p.ply] = el;
+                  ribbonItemRefs.current[0] = el;
                 }}
                 type="button"
-                onClick={() => animateToPly(p.ply)}
-                className={`px-2 py-1 rounded-full text-[11.5px] tnums whitespace-nowrap shrink-0 flex items-center gap-1 transition-all ${
-                  active
-                    ? 'bg-ac-soft text-[#f3f5f9] border border-ac font-medium'
-                    : 'text-[#a5acb9] hover:text-[#f3f5f9]'
+                onClick={() => animateToPly(0)}
+                className={`px-2.5 py-1 rounded-full text-[11px] whitespace-nowrap shrink-0 transition-all ${
+                  !sandboxFen && currentPly === 0
+                    ? 'bg-ac-soft text-ac border border-ac font-medium'
+                    : 'text-white/[0.58] hover:text-white/90'
                 }`}
               >
-                {p.color === 'w' && (
-                  <span className="text-[#6c7382] text-[10.5px]">{p.moveNumber}.</span>
-                )}
-                <FigurineSan san={p.san} color={p.color} iconSize={13} />
-                {showIcon && <MoveBadgeIcon quality={am.quality} size={13} />}
+                Старт
               </button>
-            );
-          })}
-        </div>
-      </div>
 
-      {/* Subtle Stockfish Scan Progress Hairline */}
-      {analyzing && scanProgress && (
-        <div className="px-3.5 shrink-0 mt-1">
-          <div className="h-[2px] w-full rounded-full overflow-hidden bg-white/[0.06]">
-            <div
-              className="h-full bg-ac transition-all duration-200"
-              style={{
-                width: `${Math.round((scanProgress.done / Math.max(1, scanProgress.total)) * 100)}%`,
-              }}
-            />
+              {plies.map((p) => {
+                const am = analyzedMap.get(p.ply);
+                const active = !sandboxFen && currentPly === p.ply;
+                const showIcon = am && NOTABLE_RIBBON_QUALITIES.has(am.quality);
+                return (
+                  <button
+                    key={p.ply}
+                    ref={(el) => {
+                      ribbonItemRefs.current[p.ply] = el;
+                    }}
+                    type="button"
+                    onClick={() => animateToPly(p.ply)}
+                    className={`px-2 py-1 rounded-full text-[11.5px] tnums whitespace-nowrap shrink-0 flex items-center gap-1 transition-all ${
+                      active
+                        ? 'bg-ac-soft text-[#f4f2ee] border border-ac font-medium'
+                        : 'text-white/[0.72] hover:text-[#f4f2ee]'
+                    }`}
+                  >
+                    {p.color === 'w' && (
+                      <span className="text-white/[0.5] text-[10.5px]">{p.moveNumber}.</span>
+                    )}
+                    <FigurineSan san={p.san} color={p.color} iconSize={13} />
+                    {showIcon && <MoveBadgeIcon quality={am.quality} size={13} />}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
-      )}
 
-      {/* 3. Center Stage: Near Edge-to-Edge Full-Width Board (px-1.5) + Clean Eval Bar + Captured Pieces */}
-      <div className="w-full px-1.5 my-auto py-0.5 shrink-0">
-        <div className="w-full max-w-[min(100%,54dvh)] mx-auto space-y-1.5">
-          {/* Clean Horizontal Stockfish Eval Bar (Strictly High-Contrast Score Only, Zero Overlap!) */}
-          <div className="px-1">
-            <div className="h-[20px] w-full rounded-full overflow-hidden relative flex bg-[#151822] border border-white/[0.1] shadow-inner">
+        {/* Subtle Scan Progress Line */}
+        {analyzing && scanProgress && (
+          <div className="px-3.5">
+            <div className="h-[2px] w-full rounded-full overflow-hidden bg-white/[0.06]">
+              <div
+                className="h-full bg-ac transition-all duration-200"
+                style={{
+                  width: `${Math.round((scanProgress.done / Math.max(1, scanProgress.total)) * 100)}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 3. Board Stage (Snugly anchored right below Move Ribbon — zero dead void) */}
+      <div className="w-full px-1.5 flex-1 flex flex-col justify-start pt-2 min-h-0">
+        <div className="w-full max-w-[min(100%,53dvh)] mx-auto space-y-1.5">
+          {/* High-Contrast Horizontal Eval Bar (Warm Ivory vs Slate-Graphite #2A2F3A) */}
+          <div className="px-0.5">
+            <div className="h-[20px] w-full rounded-full overflow-hidden relative flex bg-[#2a2f3a] border border-white/[0.08] shadow-inner">
               <div
                 className="h-full transition-all duration-350 ease-out"
                 style={{
                   width: `${whitePct}%`,
-                  background: 'linear-gradient(90deg, #dde2ee 0%, #f3f5f9 100%)',
+                  background: 'linear-gradient(90deg, #e7e3db 0%, #efece6 100%)',
                 }}
               />
-              {/* Champagne 0.0 Center Tick */}
+              {/* Crisp 0.0 Center Tick */}
               <div
                 className="absolute top-0 bottom-0 left-1/2 w-[1.5px] -translate-x-1/2 pointer-events-none"
-                style={{ background: 'rgba(200, 169, 110, 0.72)' }}
+                style={{ background: 'rgba(222, 192, 136, 0.85)' }}
               />
-              {/* Score strictly on dominant side — guaranteed 100% readable */}
+              {/* Dominant-Side Score Readout */}
               <div className="absolute inset-0 px-2.5 flex items-center justify-between text-[11px] font-semibold tnums pointer-events-none">
-                <span style={{ color: '#0a0b0e', visibility: whiteDominant ? 'visible' : 'hidden' }}>
+                <span style={{ color: '#0d0e12', visibility: whiteDominant ? 'visible' : 'hidden' }}>
                   {evalText}
                 </span>
-                <span style={{ color: '#f3f5f9', visibility: !whiteDominant ? 'visible' : 'hidden' }}>
+                <span style={{ color: '#f4f2ee', visibility: !whiteDominant ? 'visible' : 'hidden' }}>
                   {evalText}
                 </span>
               </div>
             </div>
           </div>
 
-          {/* Top Player Row + Captured Pieces & Material Advantage */}
+          {/* Top Player Row + Captured Pieces & Material */}
           <div className="flex items-center justify-between gap-2 px-1 text-xs">
             <div className="flex items-center gap-1.5 min-w-0">
               <span
                 className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-medium shrink-0 ${
                   topPlayer.isUser
                     ? 'text-ac bg-ac-soft border border-ac'
-                    : 'bg-[#191d26] border border-white/[0.08] text-[#a5acb9]'
+                    : 'bg-[#1a1d26] border border-white/[0.08] text-white/75'
                 }`}
               >
                 {topPlayer.name.slice(0, 1).toUpperCase()}
               </span>
-              <span className="font-medium text-[#dce0e8] truncate max-w-[105px]">
+              <span className="font-medium text-[#f4f2ee]/90 truncate max-w-[105px]">
                 {topPlayer.name}
               </span>
-              <span className="tnums text-[11px] text-[#6c7382] shrink-0">{topPlayer.rating}</span>
+              <span className="tnums text-[11px] text-white/[0.58] shrink-0">
+                {topPlayer.rating}
+              </span>
               <CapturedPiecesRow fen={activeFen} forColor={topPlayer.color} />
             </div>
 
@@ -715,13 +829,13 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
                 Сброс
               </button>
             ) : (
-              <span className="text-[11px] tnums text-[#6c7382] shrink-0">
+              <span className="text-[11px] tnums text-white/[0.58] shrink-0">
                 {currentPly}/{plies.length}
               </span>
             )}
           </div>
 
-          {/* Near Edge-to-Edge Pure Graphite Animated Board */}
+          {/* Near Edge-to-Edge High-Contrast Warm Slate Board */}
           <ChessBoard
             fen={activeFen}
             orientation={orientation}
@@ -742,33 +856,33 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
             roundedClass="rounded-[14px]"
           />
 
-          {/* Bottom Player Row + Captured Pieces & Material Advantage */}
+          {/* Bottom Player Row + Captured Pieces & Material */}
           <div className="flex items-center justify-between gap-2 px-1 text-xs">
             <div className="flex items-center gap-1.5 min-w-0">
               <span
                 className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-medium shrink-0 ${
                   bottomPlayer.isUser
                     ? 'text-ac bg-ac-soft border border-ac'
-                    : 'bg-[#191d26] border border-white/[0.08] text-[#a5acb9]'
+                    : 'bg-[#1a1d26] border border-white/[0.08] text-white/75'
                 }`}
               >
                 {bottomPlayer.name.slice(0, 1).toUpperCase()}
               </span>
-              <span className="font-medium text-[#f3f5f9] truncate max-w-[105px]">
+              <span className="font-medium text-[#f4f2ee] truncate max-w-[105px]">
                 {bottomPlayer.name}
               </span>
-              <span className="tnums text-[11px] text-[#6c7382] shrink-0">
+              <span className="tnums text-[11px] text-white/[0.58] shrink-0">
                 {bottomPlayer.rating}
               </span>
               <CapturedPiecesRow fen={activeFen} forColor={bottomPlayer.color} />
             </div>
 
             {currentParsed?.isMate && !sandboxFen ? (
-              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#3a1418]/90 text-[#f08282] border border-[#d15a5a]/60 shrink-0">
+              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#3a1418]/90 text-[#f08282] border border-[#d16262]/60 shrink-0">
                 Мат
               </span>
             ) : (
-              <span className="text-[11px] tnums text-[#6c7382] shrink-0">
+              <span className="text-[11px] tnums text-white/[0.58] shrink-0">
                 SF19 · d{depthVal}
               </span>
             )}
@@ -776,24 +890,37 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
         </div>
       </div>
 
-      {/* 4. Level-1 Move Strip with Figurine Icons & Bespoke Quality Badge */}
-      <div className="px-3.5 shrink-0">
-        <div className="lg-card px-3.5 py-2.5 space-y-1">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
+      {/* Bottom Stack: Semantic Move Explanation Card + Visually Separated Navigation */}
+      <div className="px-3.5 space-y-2 shrink-0">
+        {/* 4. Semantic Move Explanation Card (Left Accent Bar + Delta Pill + Clickable Best Move Pill) */}
+        <div
+          className="relative overflow-hidden rounded-[20px] border border-white/[0.06] px-3.5 py-2.5 space-y-1.5"
+          style={{
+            background: `linear-gradient(90deg, ${cardTone.bg} 0%, rgba(18, 20, 26, 0.94) 55%)`,
+          }}
+        >
+          {/* Thin 3px Left Semantic Indicator Bar */}
+          <div
+            className="absolute left-0 top-2.5 bottom-2.5 w-[3px] rounded-r-full transition-colors duration-250"
+            style={{ backgroundColor: cardTone.bar }}
+          />
+
+          <div className="flex items-center justify-between gap-2 pl-1">
+            <div className="flex items-center gap-1.5 min-w-0">
               {sandboxFen ? (
                 <span className="micro-dot bg-ac" />
               ) : currentAnalyzed ? (
-                <MoveBadgeIcon quality={currentAnalyzed.quality} size={19} />
+                <MoveBadgeIcon quality={currentAnalyzed.quality} size={18} />
               ) : (
-                <span className="micro-dot bg-[#7893b0]" />
+                <span className="micro-dot bg-[#7ca4cc]" />
               )}
-              <span className="text-[13px] font-semibold tnums text-[#f3f5f9] flex items-center gap-1 truncate">
+
+              <span className="text-[13px] font-semibold tnums text-[#f4f2ee] flex items-center gap-1 truncate">
                 {sandboxFen ? (
                   'Свой вариант'
                 ) : currentParsed ? (
                   <>
-                    <span className="text-[#6c7382] font-normal">
+                    <span className="text-white/[0.52] font-normal">
                       {currentParsed.moveNumber}
                       {currentParsed.color === 'w' ? '.' : '...'}
                     </span>
@@ -803,99 +930,115 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
                   'Начальная позиция'
                 )}
               </span>
+
               {!sandboxFen && moveMeta && (
-                <span className="text-xs text-[#a5acb9] shrink-0">{moveMeta.label}</span>
+                <span className="text-xs text-white/[0.64] shrink-0">{moveMeta.label}</span>
+              )}
+
+              {/* Compact Eval Delta Badge */}
+              {evalDeltaPawns !== null && (
+                <span
+                  className="text-[10.5px] font-medium tnums px-1.5 py-[1px] rounded-md shrink-0"
+                  style={{
+                    background:
+                      evalDeltaPawns < 0
+                        ? 'rgba(209, 98, 98, 0.16)'
+                        : 'rgba(108, 168, 137, 0.16)',
+                    color: evalDeltaPawns < 0 ? '#f08c8c' : '#89c7a6',
+                  }}
+                >
+                  {evalDeltaPawns > 0 ? '+' : ''}
+                  {evalDeltaPawns.toFixed(1)}
+                </span>
               )}
             </div>
 
-            <span className="text-xs tnums text-ac shrink-0 flex items-center gap-1 max-w-[46%] truncate">
-              {sandboxFen ? (
-                liveEval?.bestSan ? (
-                  <>
-                    <span className="text-[#a5acb9]">Лучше:</span>
-                    <FigurineSan san={liveEval.bestSan} color={sandboxTurnColor} iconSize={13} />
-                  </>
-                ) : (
-                  'Считает...'
-                )
-              ) : currentParsed?.isMate ? (
-                'Мат'
-              ) : currentAnalyzed?.bestMoveSan &&
-                currentAnalyzed.bestMoveSan !== currentAnalyzed.san ? (
-                <>
-                  <span className="text-[#a5acb9]">Лучше:</span>
-                  <FigurineSan
-                    san={currentAnalyzed.bestMoveSan}
-                    color={currentAnalyzed.color}
-                    iconSize={13}
-                  />
-                </>
-              ) : currentAnalyzed ? (
-                'Точный ход'
-              ) : null}
-            </span>
+            {/* Clickable Best-Move Pill (previews engine's best move directly on the board!) */}
+            {hasClickableBest ? (
+              <button
+                type="button"
+                onClick={handlePreviewBestMove}
+                className="px-2.5 py-1 rounded-full text-[11.5px] tnums bg-[#1a1d26] border border-[#dec088]/30 text-ac hover:bg-[#dec088]/15 active:scale-95 transition-all flex items-center gap-1 shrink-0"
+                title="Показать лучший ход на доске"
+              >
+                <span className="text-white/[0.58] text-[10.5px]">Лучше</span>
+                <FigurineSan
+                  san={sandboxFen ? liveEval!.bestSan : currentAnalyzed!.bestMoveSan}
+                  color={sandboxFen ? sandboxTurnColor : currentAnalyzed!.color}
+                  iconSize={13}
+                  className="font-medium text-ac"
+                />
+              </button>
+            ) : currentParsed?.isMate && !sandboxFen ? (
+              <span className="text-xs text-ac font-medium shrink-0">Мат</span>
+            ) : currentAnalyzed && !sandboxFen ? (
+              <span className="text-[11px] text-[#89c7a6] shrink-0">Точно</span>
+            ) : null}
           </div>
 
-          <p className="text-[12.5px] leading-[1.38] text-[#cfd5e2] min-h-[34px] line-clamp-2">
+          <p className="pl-1 text-[12.5px] leading-[1.38] text-white/[0.76] min-h-[34px] line-clamp-2">
             {sandboxFen
               ? liveEval
-                ? `Оценка ветки: ${evalText}. Сильнейший ответ по Stockfish — ${liveEval.bestSan || 'нет ходов'}.`
+                ? `Оценка ветки ${evalText}. Нажми на пилюлю справа, чтобы посмотреть ответ движка.`
                 : 'Движок оценивает твой вариант в реальном времени...'
-              : currentAnalyzed?.aiNote
-                ? currentAnalyzed.aiNote
+              : cleanMoveNote
+                ? cleanMoveNote
                 : analyzing
-                  ? 'Stockfish 19 разбирает партию — можно уже листать ходы или двигать фигуры на доске.'
+                  ? 'Stockfish 19 разбирает партию — можно уже листать ходы или двигать фигуры.'
                   : 'Нажми «Разбор», чтобы перейти к ключевым моментам партии.'}
           </p>
         </div>
-      </div>
 
-      {/* 5. Clean Apple-Native Bottom Action Bar (Crisp White Primary Button + Frosted Glass Controls) */}
-      <div className="px-3.5 grid grid-cols-12 gap-2 shrink-0 pt-2">
-        <button
-          type="button"
-          onClick={() => stepPly(-1)}
-          disabled={!sandboxFen && currentPly === 0}
-          className="col-span-2 lg-btn-glass h-12 flex items-center justify-center"
-          title="Предыдущий ход"
-        >
-          <IconChevronLeft size={18} />
-        </button>
+        {/* 5. Visually Separated Navigation Bar: [ < | > ] + [ ⚡ Разбор 6/10 ] + [ Сводка ] */}
+        <div className="grid grid-cols-12 gap-2">
+          {/* Cohesive Stepper Pair (< | >) cleanly separated from Key-Moments CTA */}
+          <div className="col-span-4 lg-btn-glass h-12 p-0 grid grid-cols-2 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => stepPly(-1)}
+              disabled={!sandboxFen && currentPly === 0}
+              className="flex items-center justify-center hover:bg-white/[0.06] active:bg-white/[0.1] disabled:opacity-35 transition-colors border-r border-white/[0.07]"
+              title="Предыдущий ход"
+            >
+              <IconChevronLeft size={18} />
+            </button>
+            <button
+              type="button"
+              onClick={() => stepPly(1)}
+              disabled={!sandboxFen && currentPly >= plies.length}
+              className="flex items-center justify-center hover:bg-white/[0.06] active:bg-white/[0.1] disabled:opacity-35 transition-colors"
+              title="Следующий ход"
+            >
+              <IconChevronRight size={18} />
+            </button>
+          </div>
 
-        <button
-          type="button"
-          onClick={jumpNextKeyMoment}
-          className="col-span-5 lg-btn-primary h-12 px-3 text-[13px] flex items-center justify-center gap-2 shadow-[0_6px_22px_rgba(243,245,249,0.12)]"
-        >
-          <span className="w-1.5 h-1.5 rounded-full bg-[#C8A96E] shrink-0" />
-          <span className="font-medium tracking-tight">Разбор</span>
-          {keyTotal > 0 && (
-            <span className="tnums text-[11.5px] text-[#555c6b] font-medium">
-              {currentKeyIdx >= 0 ? `${currentKeyIdx + 1}/${keyTotal}` : keyTotal}
-            </span>
-          )}
-          <IconArrowRight size={13} className="text-[#0a0b0e]/70 shrink-0" />
-        </button>
+          {/* Warm Ivory Primary CTA with Bolt Marker (zero competing arrows!) */}
+          <button
+            type="button"
+            onClick={jumpNextKeyMoment}
+            className="col-span-5 lg-btn-primary h-12 px-3 text-[13px] flex items-center justify-center gap-1.5"
+          >
+            <IconBolt size={14} className="text-[#9e7d43] shrink-0" />
+            <span className="font-semibold tracking-tight">Разбор</span>
+            {keyTotal > 0 && (
+              <span className="tnums text-[11.5px] text-[#0d0e12]/60 font-medium">
+                {currentKeyIdx >= 0 ? `${currentKeyIdx + 1}/${keyTotal}` : keyTotal}
+              </span>
+            )}
+          </button>
 
-        <button
-          type="button"
-          onClick={() => stepPly(1)}
-          disabled={!sandboxFen && currentPly >= plies.length}
-          className="col-span-2 lg-btn-glass h-12 flex items-center justify-center"
-          title="Следующий ход"
-        >
-          <IconChevronRight size={18} />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onSetActiveSheet('stats')}
-          className="col-span-3 lg-btn-glass h-12 text-xs flex items-center justify-center gap-1.5"
-          title="График и статистика"
-        >
-          <IconChart size={15} />
-          <span>Сводка</span>
-        </button>
+          {/* Secondary Stats Sheet Button */}
+          <button
+            type="button"
+            onClick={() => onSetActiveSheet('stats')}
+            className="col-span-3 lg-btn-glass h-12 text-xs flex items-center justify-center gap-1.5"
+            title="График и статистика"
+          >
+            <IconChart size={15} />
+            <span>Сводка</span>
+          </button>
+        </div>
       </div>
 
       {/* Stats Bottom Sheet */}

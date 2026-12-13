@@ -304,8 +304,8 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     return {
       x1: a.x,
       y1: a.y,
-      x2: b.x - (dx / len) * 26,
-      y2: b.y - (dy / len) * 26,
+      x2: b.x - (dx / len) * 28,
+      y2: b.y - (dy / len) * 28,
     };
   }, [arrow, orientation]);
 
@@ -368,8 +368,8 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                   className="absolute inset-0 pointer-events-none transition-opacity duration-200"
                   style={{
                     background: isBlunder
-                      ? 'rgba(186, 110, 110, 0.28)'
-                      : 'rgba(var(--ac-rgb), 0.22)',
+                      ? 'rgba(209, 98, 98, 0.34)'
+                      : 'rgba(222, 192, 136, 0.28)',
                   }}
                 />
               ) : null}
@@ -403,12 +403,22 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
               )}
 
               {rankLabel && (
-                <span className="absolute top-0.5 left-1 text-[9px] leading-none tnums pointer-events-none text-[#f3f5f9]/30">
+                <span
+                  className="absolute top-[2px] left-[3px] text-[10px] font-medium leading-none tnums pointer-events-none"
+                  style={{
+                    color: isLight ? 'rgba(255, 255, 255, 0.72)' : 'rgba(255, 255, 255, 0.6)',
+                  }}
+                >
                   {rankLabel}
                 </span>
               )}
               {fileLabel && (
-                <span className="absolute bottom-0.5 right-1 text-[9px] leading-none pointer-events-none text-[#f3f5f9]/30">
+                <span
+                  className="absolute bottom-[2px] right-[3px] text-[10px] font-medium leading-none pointer-events-none"
+                  style={{
+                    color: isLight ? 'rgba(255, 255, 255, 0.72)' : 'rgba(255, 255, 255, 0.6)',
+                  }}
+                >
                   {fileLabel}
                 </span>
               )}
@@ -468,22 +478,23 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
         })}
       </div>
 
-      {/* Layer 4: Engine Suggestion Arrow Overlay */}
+      {/* Layer 4: Refined Engine Suggestion Arrow Overlay */}
       {arrowCoords && (
         <svg
           className="absolute inset-0 w-full h-full pointer-events-none z-[18]"
           viewBox="0 0 800 800"
+          style={{ filter: 'drop-shadow(0 2px 5px rgba(0, 0, 0, 0.52))' }}
         >
           <defs>
             <marker
               id="engine-arrow-head"
-              markerWidth="6"
-              markerHeight="6"
-              refX="2.5"
-              refY="3"
+              markerWidth="6.5"
+              markerHeight="6.5"
+              refX="2.2"
+              refY="3.25"
               orient="auto"
             >
-              <path d="M0,0.5 L5,3 L0,5.5 Z" fill="#C8A96E" opacity="0.88" />
+              <path d="M0.4,0.8 L5.8,3.25 L0.4,5.7 L1.5,3.25 Z" fill="#DEC088" opacity="0.95" />
             </marker>
           </defs>
           <line
@@ -491,10 +502,10 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
             y1={arrowCoords.y1}
             x2={arrowCoords.x2}
             y2={arrowCoords.y2}
-            stroke="#C8A96E"
-            strokeWidth="14"
+            stroke="#DEC088"
+            strokeWidth="10"
             strokeLinecap="round"
-            opacity="0.72"
+            opacity="0.88"
             markerEnd="url(#engine-arrow-head)"
           />
         </svg>

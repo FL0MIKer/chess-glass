@@ -1,9 +1,10 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import type { ApiKeySlot, AppSettings } from '../types';
 import { DEFAULT_PROXY_URL, exportFullBackup, importFullBackup } from '../lib/db';
 import { testGeminiKey } from '../lib/gemini';
 import { playChessSound, setSoundEnabled } from '../lib/sound';
 import { BottomSheet } from './BottomSheet';
+import { IconCheck, IconEye, IconEyeOff, IconPlus } from './Icons';
 
 interface SettingsSheetProps {
   open: boolean;
@@ -13,6 +14,15 @@ interface SettingsSheetProps {
   onSyncAccount: (username: string) => void;
   onReloadAllData: () => void;
 }
+
+const SectionHeading: React.FC<{ title: string; right?: string }> = ({ title, right }) => (
+  <div className="flex items-center justify-between px-0.5 mb-2">
+    <h3 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-white/[0.58]">
+      {title}
+    </h3>
+    {right && <span className="text-[11px] tnums text-white/[0.48]">{right}</span>}
+  </div>
+);
 
 export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   open,
@@ -29,6 +39,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   const [sound, setSound] = useState(settings.soundEnabled);
   const [testingIdx, setTestingIdx] = useState<number | null>(null);
   const [showKeyIdx, setShowKeyIdx] = useState<number | null>(null);
+  const [visibleSlotCount, setVisibleSlotCount] = useState(1);
   const [feedback, setFeedback] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -40,8 +51,26 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
       setActiveIdx(settings.activeKeyIndex);
       setSound(settings.soundEnabled);
       setFeedback(null);
+      setShowKeyIdx(null);
+
+      // Show only filled slots (minimum 1 slot visible; empty backup slots stay collapsed)
+      const highestFilled = settings.apiKeys.reduce(
+        (max, s, idx) => (s.key.trim() ? idx + 1 : max),
+        1
+      );
+      setVisibleSlotCount(Math.max(1, highestFilled));
     }
   }, [open, settings]);
+
+  const visibleIndices = useMemo(() => {
+    const out: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      if (i < visibleSlotCount || slots[i].key.trim().length > 0 || i === activeIdx) {
+        out.push(i);
+      }
+    }
+    return out;
+  }, [visibleSlotCount, slots, activeIdx]);
 
   const updateSlotKey = (idx: number, val: string) => {
     const next = slots.map((s, i) =>
@@ -132,7 +161,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   };
 
   const slotDotColor = (s: ApiKeySlot) => {
-    if (!s.key.trim() || s.status === 'empty') return 'var(--text-4)';
+    if (!s.key.trim() || s.status === 'empty') return 'rgba(255, 255, 255, 0.24)';
     if (s.status === 'ok') return 'var(--ok)';
     if (s.status === 'rate_limited') return 'var(--warn)';
     return 'var(--err)';
@@ -144,129 +173,214 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
       onClose={onClose}
       title="Настройки"
       subtitle="Локальное PWA · IndexedDB"
+      footer={
+        <div className="space-y-2">
+          {feedback && (
+            <div className="text-xs text-ac text-center tnums">{feedback}</div>
+          )}
+          <button
+            type="button"
+            onClick={handleSave}
+            className="lg-btn-primary w-full py-3 text-[13px]"
+          >
+            Сохранить настройки
+          </button>
+        </div>
+      }
     >
-      {/* Chess.com Account */}
-      <div className="space-y-2">
-        <label className="text-xs text-[#a5acb9] block">Никнейм Chess.com</label>
+      {/* Section 1: Chess.com Profile */}
+      <section>
+        <SectionHeading title="Профиль Chess.com" />
         <input
           type="text"
           value={username}
           onChange={(e) => setUsername(e.target.value)}
-          placeholder="username"
+          placeholder="Никнейм на Chess.com"
           className="lg-input w-full px-3.5 py-2.5 text-sm"
           autoCapitalize="none"
           autoCorrect="off"
         />
-      </div>
+      </section>
 
-      {/* Sound Setting (Cleanly lives here instead of Report header) */}
-      <div className="lg-nested p-3.5 flex items-center justify-between gap-3">
-        <div>
-          <div className="text-xs font-medium text-[#f3f5f9]">Звуки ходов и взятий</div>
-          <div className="text-[11px] text-[#6c7382] mt-0.5">Деревянные фигуры · офлайн</div>
+      {/* Section 2: Audio */}
+      <section>
+        <SectionHeading title="Аудио" />
+        <div className="lg-nested px-4 py-3 flex items-center justify-between gap-3">
+          <div>
+            <div className="text-[13px] font-medium text-[#f4f2ee]">Звуки ходов и взятий</div>
+            <div className="text-[11.5px] text-white/[0.58] mt-0.5">
+              Студийное дерево · офлайн
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !sound;
+              setSound(next);
+              setSoundEnabled(next);
+              if (next) playChessSound('move');
+            }}
+            aria-pressed={sound}
+            className={`w-12 h-7 rounded-full p-1 transition-colors flex items-center shrink-0 ${
+              sound ? 'bg-ac justify-end' : 'bg-white/12 justify-start'
+            }`}
+          >
+            <span className="w-5 h-5 rounded-full bg-[#f4f2ee] block shadow-sm" />
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            const next = !sound;
-            setSound(next);
-            setSoundEnabled(next);
-            if (next) playChessSound('move');
-          }}
-          className={`w-12 h-7 rounded-full p-1 transition-colors flex items-center ${
-            sound ? 'bg-ac justify-end' : 'bg-white/10 justify-start'
-          }`}
-        >
-          <span className="w-5 h-5 rounded-full bg-[#f3f5f9] block shadow-sm" />
-        </button>
-      </div>
+      </section>
 
-      {/* 3 Gemini API Key Slots */}
-      <div className="space-y-2.5">
-        <div className="flex items-center justify-between text-xs">
-          <span className="text-[#a5acb9]">Ключи Google AI Studio (3 слота)</span>
-          <span className="text-[#6c7382]">Авторотация при 429</span>
-        </div>
+      {/* Section 3: AI Connection (Compact Collapsible Key Slots + Large Touch Targets) */}
+      <section className="space-y-3">
+        <SectionHeading title="Подключение ИИ" right="Авторотация при 429" />
 
-        <div className="space-y-2">
-          {slots.map((slot, idx) => (
-            <div key={slot.id} className="lg-nested p-3 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <button
-                  type="button"
-                  onClick={() => setActiveIdx(idx)}
-                  className="flex items-center gap-2 text-left"
-                >
-                  <span className="micro-dot" style={{ background: slotDotColor(slot) }} />
-                  <span className={activeIdx === idx ? 'text-[#f3f5f9] font-medium' : 'text-[#a5acb9]'}>
-                    {slot.label}
-                    {activeIdx === idx ? ' · активный' : ''}
-                  </span>
-                </button>
-                <div className="flex items-center gap-2.5">
+        <div className="space-y-2.5">
+          {visibleIndices.map((idx) => {
+            const slot = slots[idx];
+            const isTesting = testingIdx === idx;
+            const isVerified = Boolean(slot.key.trim() && slot.lastChecked && slot.status === 'ok');
+            const isErr = Boolean(slot.key.trim() && slot.status === 'error');
+            const isShown = showKeyIdx === idx;
+
+            return (
+              <div key={slot.id} className="lg-nested p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
                   <button
                     type="button"
-                    onClick={() => setShowKeyIdx(showKeyIdx === idx ? null : idx)}
-                    className="text-[11px] text-[#6c7382] hover:text-[#a5acb9]"
+                    onClick={() => setActiveIdx(idx)}
+                    className="flex items-center gap-2 text-left min-w-0 py-0.5"
                   >
-                    {showKeyIdx === idx ? 'Скрыть' : 'Показать'}
+                    <span className="micro-dot" style={{ background: slotDotColor(slot) }} />
+                    <span
+                      className={`text-xs truncate ${
+                        activeIdx === idx
+                          ? 'text-[#f4f2ee] font-semibold'
+                          : 'text-white/[0.68]'
+                      }`}
+                    >
+                      {slot.label}
+                      {activeIdx === idx ? ' · активный' : ''}
+                    </span>
                   </button>
+
+                  {/* Compact Pill Check Button with Clear State & Touch Target */}
                   <button
                     type="button"
-                    disabled={!slot.key.trim() || testingIdx === idx}
+                    disabled={!slot.key.trim() || isTesting}
                     onClick={() => handleTestKey(idx)}
-                    className="text-[11px] text-ac disabled:opacity-40"
+                    className="h-7 px-3 rounded-full text-[11px] font-medium transition-all flex items-center gap-1 shrink-0 disabled:opacity-35"
+                    style={
+                      isVerified
+                        ? {
+                            background: 'rgba(108, 168, 137, 0.16)',
+                            color: '#89c7a6',
+                            border: '1px solid rgba(108, 168, 137, 0.3)',
+                          }
+                        : isErr
+                          ? {
+                              background: 'rgba(209, 98, 98, 0.16)',
+                              color: '#e88e8e',
+                              border: '1px solid rgba(209, 98, 98, 0.3)',
+                            }
+                          : {
+                              background: 'rgba(222, 192, 136, 0.14)',
+                              color: '#dec088',
+                              border: '1px solid rgba(222, 192, 136, 0.28)',
+                            }
+                    }
                   >
-                    {testingIdx === idx ? 'Проверка...' : 'Проверить'}
+                    {isTesting ? (
+                      'Проверка...'
+                    ) : isVerified ? (
+                      <>
+                        <IconCheck size={12} />
+                        <span>Ок</span>
+                      </>
+                    ) : isErr ? (
+                      'Ошибка'
+                    ) : (
+                      'Проверить'
+                    )}
                   </button>
                 </div>
+
+                {/* Input with Eye Toggle Button Embedded Inside */}
+                <div className="relative flex items-center">
+                  <input
+                    type={isShown ? 'text' : 'password'}
+                    value={slot.key}
+                    onChange={(e) => updateSlotKey(idx, e.target.value)}
+                    placeholder="AIzaSy... (ключ Google AI Studio)"
+                    className="lg-input w-full pl-3 pr-10 py-2.5 text-xs font-mono"
+                    autoComplete="off"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowKeyIdx(isShown ? null : idx)}
+                    className="absolute right-1 w-8 h-8 rounded-lg flex items-center justify-center text-white/[0.58] hover:text-[#f4f2ee] transition-colors"
+                    title={isShown ? 'Скрыть ключ' : 'Показать ключ'}
+                  >
+                    {isShown ? <IconEyeOff size={15} /> : <IconEye size={15} />}
+                  </button>
+                </div>
+
+                {slot.lastError && (
+                  <div className="text-[11px] text-[#e88e8e] truncate">{slot.lastError}</div>
+                )}
               </div>
+            );
+          })}
 
-              <input
-                type={showKeyIdx === idx ? 'text' : 'password'}
-                value={slot.key}
-                onChange={(e) => updateSlotKey(idx, e.target.value)}
-                placeholder="AIzaSy..."
-                className="lg-input w-full px-3 py-2 text-xs font-mono"
-                autoComplete="off"
-              />
-              {slot.lastError && (
-                <div className="text-[11px] text-[#ba6e6e] truncate">{slot.lastError}</div>
-              )}
-            </div>
-          ))}
+          {/* Collapsed Backup Key Button */}
+          {visibleIndices.length < 3 && (
+            <button
+              type="button"
+              onClick={() => setVisibleSlotCount((c) => Math.min(3, Math.max(c + 1, visibleIndices.length + 1)))}
+              className="w-full py-2.5 px-3.5 rounded-[14px] border border-dashed border-white/[0.12] hover:border-white/[0.22] hover:bg-white/[0.02] text-xs text-white/[0.68] flex items-center justify-center gap-1.5 transition-colors tnums"
+            >
+              <IconPlus size={14} className="text-ac" />
+              <span>Добавить резервный ключ ({visibleIndices.length}/3)</span>
+            </button>
+          )}
         </div>
-      </div>
 
-      {/* Apps Script Proxy URL & Model Routing Info */}
-      <div className="space-y-2">
-        <label className="text-xs text-[#a5acb9] block">Apps Script прокси (без VPN)</label>
-        <input
-          type="url"
-          value={proxyUrl}
-          onChange={(e) => setProxyUrl(e.target.value)}
-          className="lg-input w-full px-3 py-2 text-[11px] font-mono text-[#a5acb9]"
-        />
-        <div className="lg-nested p-3 space-y-1 text-[11px]">
-          <div className="flex justify-between text-[#6c7382]">
-            <span>Ходы (быстро)</span>
-            <span className="font-mono text-[#dce0e8]">gemini-3.5-flash-lite</span>
+        {/* Proxy URL */}
+        <div className="space-y-1.5 pt-1">
+          <label className="text-[11.5px] text-white/[0.58] block px-0.5">
+            Apps Script прокси (без VPN)
+          </label>
+          <input
+            type="url"
+            value={proxyUrl}
+            onChange={(e) => setProxyUrl(e.target.value)}
+            className="lg-input w-full px-3 py-2 text-[11px] font-mono text-white/[0.72]"
+          />
+        </div>
+      </section>
+
+      {/* Section 4: Models Routing */}
+      <section>
+        <SectionHeading title="Модели" />
+        <div className="lg-nested p-3.5 space-y-2 text-xs">
+          <div className="flex justify-between gap-2">
+            <span className="text-white/[0.58]">Ходы (быстро)</span>
+            <span className="font-mono text-[#f4f2ee]">gemini-3.5-flash-lite</span>
           </div>
-          <div className="flex justify-between text-[#6c7382]">
-            <span>Партия</span>
-            <span className="font-mono text-[#dce0e8]">gemini-3-flash-preview</span>
+          <div className="flex justify-between gap-2">
+            <span className="text-white/[0.58]">Разбор партии</span>
+            <span className="font-mono text-[#f4f2ee]">gemini-3-flash-preview</span>
           </div>
-          <div className="flex justify-between text-[#6c7382]">
-            <span>Личный тренер</span>
+          <div className="flex justify-between gap-2">
+            <span className="text-white/[0.58]">Личный тренер</span>
             <span className="font-mono text-ac">gemini-4-hydrogen</span>
           </div>
         </div>
-      </div>
+      </section>
 
-      {/* Local Backup Export / Import */}
-      <div className="space-y-2">
-        <div className="text-xs text-[#a5acb9]">Резервная копия данных</div>
-        <div className="grid grid-cols-2 gap-2 text-xs">
+      {/* Section 5: Local Backup */}
+      <section>
+        <SectionHeading title="Резервная копия" />
+        <div className="grid grid-cols-2 gap-2.5 text-xs">
           <button type="button" onClick={handleExport} className="lg-btn-glass py-2.5">
             Экспорт JSON
           </button>
@@ -285,15 +399,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
           className="hidden"
           onChange={handleImportFile}
         />
-      </div>
-
-      {feedback && (
-        <div className="lg-nested px-3 py-2 text-xs text-ac text-center">{feedback}</div>
-      )}
-
-      <button type="button" onClick={handleSave} className="lg-btn-primary w-full py-3 text-xs">
-        Сохранить настройки
-      </button>
+      </section>
     </BottomSheet>
   );
 };

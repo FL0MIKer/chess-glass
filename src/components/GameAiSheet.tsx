@@ -243,7 +243,7 @@ export const GameAiSheet: React.FC<GameAiSheetProps> = ({
             <button
               type="submit"
               disabled={loading || !input.trim()}
-              className="w-7 h-7 rounded-full flex items-center justify-center bg-[#f3f5f9] text-[#0a0b0e] disabled:opacity-40 shrink-0"
+              className="w-7 h-7 rounded-full flex items-center justify-center bg-[#efece6] text-[#0d0e12] disabled:opacity-40 shrink-0"
             >
               <IconArrowUp size={13} />
             </button>

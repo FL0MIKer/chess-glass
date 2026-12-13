@@ -138,7 +138,7 @@ export const ReportStatsSheet: React.FC<ReportStatsSheetProps> = ({
           {/* Accuracy & Estimated Game Rating */}
           <div className="grid grid-cols-2 gap-2.5">
             <div className="lg-nested p-3.5 space-y-1.5">
-              <div className="flex items-center justify-between text-xs text-[#a5acb9]">
+              <div className="flex items-center justify-between text-xs text-white/[0.68]">
                 <span className="truncate">{whiteName}</span>
                 <span
                   className="micro-dot"
@@ -147,18 +147,18 @@ export const ReportStatsSheet: React.FC<ReportStatsSheetProps> = ({
                   }}
                 />
               </div>
-              <div className="text-2xl font-semibold tnums text-[#f3f5f9]">
+              <div className="text-2xl font-semibold tnums text-[#f4f2ee]">
                 {report.whiteAccuracy.toFixed(1)}
-                <span className="text-xs font-normal text-[#6c7382] ml-0.5">%</span>
+                <span className="text-xs font-normal text-white/[0.58] ml-0.5">%</span>
               </div>
               <div className="flex justify-between text-xs pt-1 border-t border-white/[0.06]">
-                <span className="text-[#6c7382]">Уровень</span>
+                <span className="text-white/[0.58]">Уровень</span>
                 <span className="tnums font-medium text-ac">{report.whiteEstimatedElo}</span>
               </div>
             </div>
 
             <div className="lg-nested p-3.5 space-y-1.5">
-              <div className="flex items-center justify-between text-xs text-[#a5acb9]">
+              <div className="flex items-center justify-between text-xs text-white/[0.68]">
                 <span className="truncate">{blackName}</span>
                 <span
                   className="micro-dot"
@@ -167,13 +167,13 @@ export const ReportStatsSheet: React.FC<ReportStatsSheetProps> = ({
                   }}
                 />
               </div>
-              <div className="text-2xl font-semibold tnums text-[#f3f5f9]">
+              <div className="text-2xl font-semibold tnums text-[#f4f2ee]">
                 {report.blackAccuracy.toFixed(1)}
-                <span className="text-xs font-normal text-[#6c7382] ml-0.5">%</span>
+                <span className="text-xs font-normal text-white/[0.58] ml-0.5">%</span>
               </div>
               <div className="flex justify-between text-xs pt-1 border-t border-white/[0.06]">
-                <span className="text-[#6c7382]">Уровень</span>
-                <span className="tnums font-medium text-[#a5acb9]">
+                <span className="text-white/[0.58]">Уровень</span>
+                <span className="tnums font-medium text-white/[0.78]">
                   {report.blackEstimatedElo}
                 </span>
               </div>

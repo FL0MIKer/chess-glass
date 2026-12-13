@@ -127,8 +127,8 @@ export const CoachTab: React.FC<CoachTabProps> = ({
       {/* Header */}
       <header className="px-5 pt-safe pb-2.5 flex items-center justify-between gap-2 shrink-0">
         <div className="min-w-0">
-          <h1 className="text-[20px] font-semibold tracking-tight text-[#f3f5f9]">Тренер</h1>
-          <p className="text-xs tnums text-[#6c7382] truncate">
+          <h1 className="text-[20px] font-semibold tracking-tight text-[#f4f2ee]">Тренер</h1>
+          <p className="text-xs tnums text-white/[0.58] truncate mt-0.5">
             Gemini 4 Hydrogen · в памяти {analyzedCount}{' '}
             {analyzedCount === 1 ? 'партия' : analyzedCount < 5 && analyzedCount > 0 ? 'партии' : 'партий'}
           </p>
@@ -137,7 +137,7 @@ export const CoachTab: React.FC<CoachTabProps> = ({
         <button
           type="button"
           onClick={() => setMemoryOpen(true)}
-          className="h-9 px-3 rounded-full lg-btn-glass text-xs text-[#a5acb9] flex items-center gap-1.5 shrink-0"
+          className="h-9 px-3 rounded-full lg-btn-glass text-xs text-white/[0.72] flex items-center gap-1.5 shrink-0"
         >
           <span className="micro-dot bg-ac" />
           <span>Память</span>
@@ -214,8 +214,8 @@ export const CoachTab: React.FC<CoachTabProps> = ({
 
       {/* Quick Prompts + Glass Composer pinned cleanly above Floating Dock */}
       {hasApiKey && (
-        <div className="px-4 pb-24 pt-1.5 space-y-2 shrink-0">
-          <div className="flex gap-1.5 overflow-x-auto no-scrollbar text-xs">
+        <div className="px-4 pb-28 pt-1.5 space-y-2 shrink-0">
+          <div className="scroll-fade-x -mx-1 px-2 flex gap-1.5 overflow-x-auto no-scrollbar text-xs">
             {[
               'В чём мои главные ошибки по последним партиям?',
               'Подбери хитрую ловушку за чёрных на 1.e4',
@@ -226,7 +226,7 @@ export const CoachTab: React.FC<CoachTabProps> = ({
                 type="button"
                 disabled={loading}
                 onClick={() => sendMessage(q)}
-                className="lg-btn-glass px-3 py-1.5 rounded-full whitespace-nowrap text-[#c8ceda]"
+                className="lg-btn-glass px-3 py-1.5 rounded-full whitespace-nowrap text-white/[0.76]"
               >
                 {q}
               </button>
@@ -245,12 +245,12 @@ export const CoachTab: React.FC<CoachTabProps> = ({
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="Написать тренеру..."
-              className="bg-transparent flex-1 text-xs text-[#f3f5f9] placeholder:text-[#6c7382] outline-none"
+              className="bg-transparent flex-1 text-xs text-[#f4f2ee] placeholder:text-white/[0.45] outline-none"
             />
             <button
               type="submit"
               disabled={loading || !input.trim()}
-              className="w-7 h-7 rounded-full flex items-center justify-center bg-[#f3f5f9] text-[#0a0b0e] disabled:opacity-40 shrink-0"
+              className="w-7 h-7 rounded-full flex items-center justify-center bg-[#efece6] text-[#0d0e12] disabled:opacity-40 shrink-0"
             >
               <IconArrowUp size={13} />
             </button>

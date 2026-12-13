@@ -6,6 +6,7 @@ interface BottomSheetProps {
   title?: string;
   subtitle?: string;
   headerRight?: React.ReactNode;
+  footer?: React.ReactNode;
   children: React.ReactNode;
 }
 
@@ -15,6 +16,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
   title,
   subtitle,
   headerRight,
+  footer,
   children,
 }) => {
   const [dragY, setDragY] = useState(0);
@@ -57,18 +59,15 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
         open ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
       }`}
     >
-      {/* Dimmed Glass Backdrop */}
-      <div
-        onClick={onClose}
-        className="absolute inset-0 bg-black/65 backdrop-blur-[2px]"
-      />
+      {/* Dimmed Backdrop */}
+      <div onClick={onClose} className="absolute inset-0 bg-black/68 backdrop-blur-[3px]" />
 
-      {/* Sheet Container (max-w-480px centered on desktop) */}
+      {/* Sheet Container */}
       <div
         role="dialog"
         aria-modal="true"
         aria-label={title || 'Панель'}
-        className="lg-sheet relative z-10 w-full max-w-[480px] max-h-[86dvh] flex flex-col"
+        className="lg-sheet relative z-10 w-full max-w-[480px] max-h-[88dvh] flex flex-col overflow-hidden"
         style={{
           transform: open ? `translateY(${dragY}px)` : 'translateY(105%)',
           transition: dragging ? 'none' : 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1)',
@@ -86,25 +85,38 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
         </div>
 
         {(title || headerRight) && (
-          <div className="px-5 pb-3 flex items-center justify-between gap-2 shrink-0">
+          <div className="px-5 pb-3 flex items-center justify-between gap-2 shrink-0 border-b border-white/[0.05]">
             <div className="min-w-0">
               {title && (
-                <h2 className="text-[15px] font-semibold tracking-tight text-[#f3f5f9] truncate">
+                <h2 className="text-[16px] font-semibold tracking-tight text-[#f4f2ee] truncate">
                   {title}
                 </h2>
               )}
               {subtitle && (
-                <p className="text-xs text-[#6c7382] tnums truncate mt-0.5">{subtitle}</p>
+                <p className="text-xs text-white/[0.58] tnums truncate mt-0.5">{subtitle}</p>
               )}
             </div>
             {headerRight && <div className="shrink-0">{headerRight}</div>}
           </div>
         )}
 
-        <div className="px-5 pb-safe overflow-y-auto no-scrollbar space-y-4">
+        <div className="px-5 pt-4 pb-5 overflow-y-auto no-scrollbar space-y-5 flex-1">
           {children}
-          <div className="h-3" />
+          {!footer && <div className="h-2 pb-safe" />}
         </div>
+
+        {/* Sticky Footer with Soft Top Scrim */}
+        {footer && (
+          <div
+            className="relative shrink-0 px-5 pt-3 pb-safe border-t border-white/[0.06]"
+            style={{
+              background:
+                'linear-gradient(180deg, rgba(16, 18, 24, 0.86) 0%, #101218 40%)',
+            }}
+          >
+            {footer}
+          </div>
+        )}
       </div>
     </div>
   );
