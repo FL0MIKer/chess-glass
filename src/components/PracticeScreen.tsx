@@ -774,15 +774,11 @@ export const PracticeScreen: React.FC<PracticeScreenProps> = ({
             </div>
 
             {mode === 'study' ? (
-              <span className="text-[11px] tnums text-white/[0.58] shrink-0">
-                {sandboxFen && liveEval?.bestSan ? (
-                  <span className="inline-flex items-center gap-1 text-ac">
-                    Лучше <FigurineSan san={liveEval.bestSan} color={studyTurnColor} iconSize={12} />
-                  </span>
-                ) : (
-                  `SF19 · d${liveEval?.depth || 16}`
-                )}
-              </span>
+              sandboxFen && liveEval?.bestSan ? (
+                <span className="text-[11px] tnums shrink-0 inline-flex items-center gap-1 text-ac">
+                  Лучше <FigurineSan san={liveEval.bestSan} color={studyTurnColor} iconSize={12} />
+                </span>
+              ) : null
             ) : (
               <span className="text-[11px] text-white/[0.58] shrink-0">
                 {item.side === 'w' ? 'Ваш ход белыми' : 'Ваш ход чёрными'}

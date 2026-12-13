@@ -560,7 +560,6 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
   const whitePct = Math.max(7, Math.min(93, cpToExpectedPoints(displayCp) * 100));
   const evalText = formatEval(displayCp, displayMate);
   const whiteDominant = whitePct >= 50;
-  const depthVal = (!isCascading && liveEval?.depth) || report?.depth || 12;
 
   const boardArrow: [string, string] | null = useMemo(() => {
     if (isCascading) return null;
@@ -877,13 +876,9 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
               <CapturedPiecesRow fen={activeFen} forColor={bottomPlayer.color} />
             </div>
 
-            {currentParsed?.isMate && !sandboxFen ? (
+            {currentParsed?.isMate && !sandboxFen && (
               <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#3a1418]/90 text-[#f08282] border border-[#d16262]/60 shrink-0">
                 Мат
-              </span>
-            ) : (
-              <span className="text-[11px] tnums text-white/[0.58] shrink-0">
-                SF19 · d{depthVal}
               </span>
             )}
           </div>
