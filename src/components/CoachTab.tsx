@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AppSettings,
   ChessComGame,
@@ -8,7 +8,12 @@ import type {
   PracticeItem,
 } from '../types';
 import { addMessage, clearMessages, loadMessages, saveCoachMemory } from '../lib/db';
-import { askPersonalCoach, synthesizeCoachMemory } from '../lib/gemini';
+import {
+  askPersonalCoach,
+  generateCustomPracticeDrill,
+  synthesizeCoachMemory,
+} from '../lib/gemini';
+import { buildLocalGrowthProfile } from '../lib/moveCoach';
 import { BottomSheet } from './BottomSheet';
 import { IconArrowUp, IconSpark, IconTrash } from './Icons';
 
@@ -20,6 +25,8 @@ interface CoachTabProps {
   catalog: PracticeItem[];
   memory: CoachMemory | null;
   onMemoryUpdated: (next: CoachMemory) => void;
+  onSelectDrill: (item: PracticeItem) => void;
+  onAddCustomDrill: (item: PracticeItem) => Promise<void>;
   onOpenSettings: () => void;
 }
 
@@ -31,18 +38,64 @@ export const CoachTab: React.FC<CoachTabProps> = ({
   catalog,
   memory,
   onMemoryUpdated,
+  onSelectDrill,
+  onAddCustomDrill,
   onOpenSettings,
 }) => {
   const [messages, setMessages] = useState<CoachMessage[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [synthLoading, setSynthLoading] = useState(false);
+  const [drillLoading, setDrillLoading] = useState(false);
+  const [focusExpanded, setFocusExpanded] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const endRef = useRef<HTMLDivElement | null>(null);
 
   const hasApiKey = settings.apiKeys.some((k) => k.key.trim().length > 0);
   const analyzedCount = Object.keys(reports).length;
+  const growthProfile = useMemo(
+    () => buildLocalGrowthProfile(games, reports, settings.playerRatings),
+    [games, reports, settings.playerRatings]
+  );
+
+  const handlePracticeWeakOpening = async () => {
+    const weak = growthProfile.weakestOpening;
+    if (!weak) return;
+    const norm = weak.openingName.toLowerCase();
+    const matched =
+      catalog.find((d) => {
+        const o = d.opening.toLowerCase();
+        const w = o.split(/\s+/)[0];
+        return d.side === weak.side && (norm.includes(o) || (w.length > 4 && norm.includes(w)));
+      }) || null;
+
+    if (matched) {
+      onSelectDrill(matched);
+      return;
+    }
+    if (!hasApiKey) {
+      sendMessage(
+        `В дебюте «${weak.openingName}» (${weak.side === 'w' ? 'белыми' : 'чёрными'}) у меня ${weak.winRate}% побед из ${weak.total} партий. Как мне его усилить на ${growthProfile.currentElo} Эло?`
+      );
+      return;
+    }
+    setDrillLoading(true);
+    setError(null);
+    try {
+      const created = await generateCustomPracticeDrill(
+        settings,
+        onSettingsUpdated,
+        `${weak.openingName} за ${weak.side === 'w' ? 'белых' : 'чёрных'} — план и ловушки для ${growthProfile.currentElo} Эло`
+      );
+      await onAddCustomDrill(created);
+      onSelectDrill(created);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Не удалось создать тренировку');
+    } finally {
+      setDrillLoading(false);
+    }
+  };
 
   useEffect(() => {
     loadMessages('global').then(setMessages).catch(() => {});
@@ -146,6 +199,100 @@ export const CoachTab: React.FC<CoachTabProps> = ({
 
       {/* Messages Viewport */}
       <div className="flex-1 overflow-y-auto no-scrollbar px-4 pb-3 space-y-3 text-[13.5px] leading-relaxed">
+        {/* Collapsible Personal Growth Plan (700 -> 900+ Elo without daily schedules) */}
+        {(growthProfile.priorities.length > 0 || growthProfile.weakestOpening) && (
+          <div className="lg-card p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-[13.5px] font-semibold text-[#f4f2ee]">Фокус роста</span>
+                <span className="px-2 py-0.5 rounded-full text-[10.5px] tnums font-medium bg-ac-soft text-ac border border-[#dec088]/30">
+                  {growthProfile.currentElo} → {growthProfile.targetElo} Эло
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFocusExpanded((v) => !v)}
+                className="text-[11px] text-white/[0.58] hover:text-white shrink-0"
+              >
+                {focusExpanded ? 'Свернуть' : 'Развернуть'}
+              </button>
+            </div>
+
+            {focusExpanded && (
+              <div className="space-y-2 pt-0.5">
+                {growthProfile.priorities.map((pr) => (
+                  <div
+                    key={pr.id}
+                    className="lg-nested px-3 py-2 flex items-start justify-between gap-2.5"
+                  >
+                    <div className="flex items-start gap-2 min-w-0">
+                      <span
+                        className="micro-dot mt-1.5 shrink-0"
+                        style={{
+                          background:
+                            pr.tone === 'err'
+                              ? 'var(--err)'
+                              : pr.tone === 'ok'
+                                ? 'var(--ok)'
+                                : 'var(--warn)',
+                        }}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-[#f4f2ee]">{pr.title}</div>
+                        <p className="text-[11.5px] text-white/[0.64] leading-snug mt-0.5">
+                          {pr.detail}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="text-[10.5px] tnums text-white/[0.58] shrink-0 mt-0.5">
+                      {pr.badge}
+                    </span>
+                  </div>
+                ))}
+
+                {growthProfile.weakestOpening && (
+                  <div className="lg-nested px-3 py-2.5 space-y-2 border border-[#dec088]/20">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="text-white/[0.78] truncate">
+                        Дебют ({growthProfile.weakestOpening.side === 'w' ? 'белыми' : 'чёрными'}):{' '}
+                        <span className="font-medium text-[#f4f2ee]">
+                          {growthProfile.weakestOpening.openingName}
+                        </span>
+                      </span>
+                      <span className="text-[11px] tnums text-ac shrink-0">
+                        {growthProfile.weakestOpening.winRate}% ({growthProfile.weakestOpening.wins}/
+                        {growthProfile.weakestOpening.total})
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        disabled={drillLoading}
+                        onClick={handlePracticeWeakOpening}
+                        className="lg-btn-primary py-1.5 px-2 text-[11px] font-semibold text-center disabled:opacity-50"
+                      >
+                        {drillLoading ? 'Готовлю...' : 'Улучшить дебют'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loading || !hasApiKey}
+                        onClick={() =>
+                          sendMessage(
+                            `В дебюте «${growthProfile.weakestOpening!.openingName}» (${growthProfile.weakestOpening!.side === 'w' ? 'белыми' : 'чёрными'}) у меня ${growthProfile.weakestOpening!.winRate}% побед. Подбери 2 простых, надёжных дебюта на замену под ${growthProfile.currentElo} Эло и объясни их главную идею.`
+                          )
+                        }
+                        className="lg-btn-glass py-1.5 px-2 text-[11px] text-[#e6e9f0] text-center disabled:opacity-45"
+                      >
+                        Подобрать замену
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         {!hasApiKey ? (
           <div className="lg-card p-5 space-y-3 text-xs leading-relaxed">
             <div className="flex items-center gap-2 text-ac font-medium">

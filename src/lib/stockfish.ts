@@ -3,13 +3,15 @@ import type {
   AnalyzedMove,
   ChessComGame,
   GameReport,
+  MistakeTag,
   MoveCounts,
   MoveQuality,
   PhaseRating,
   PieceColor,
 } from '../types';
+import { classifyUserMistakeTag, explainMoveChessCom } from './moveCoach';
 
-export const CURRENT_REPORT_VERSION = 4;
+export const CURRENT_REPORT_VERSION = 5;
 
 /**
  * Expected Points (0..1) on the standard 400cp logistic Elo scale (Chess.com CAPS2).
@@ -324,36 +326,6 @@ function computeSideAccuracy(moves: AnalyzedMove[]): number {
   return Math.round(clamp(acc, 0, 100) * 10) / 10;
 }
 
-function buildDryLocalNote(m: Omit<AnalyzedMove, 'aiNote'>): string {
-  const bestPart =
-    m.bestMoveSan && m.bestMoveSan !== m.san ? ` Лучше было ${m.bestMoveSan}.` : '';
-  switch (m.quality) {
-    case 'brilliant':
-      return `Сильная тактическая идея ${m.san} с перехватом инициативы (${formatEval(m.evalAfter, m.mateAfter)}).`;
-    case 'great':
-      return `Точный единственный ход ${m.san}, наказывающий ошибку соперника.`;
-    case 'book':
-      return `Теоретический дебютный ход ${m.san}. Позиция в рамках равенства.`;
-    case 'best':
-      return `Лучший выбор движка (${m.san}).${m.pvSan ? ` Основная линия: ${m.pvSan}.` : ''}`;
-    case 'good':
-      return `Крепкий ход ${m.san}, сохраняет структуру.${bestPart}`;
-    case 'inaccuracy':
-      return `Неточность: потеря ${(m.cpLoss / 100).toFixed(1)} пешки.${bestPart}`;
-    case 'mistake':
-      return `Ошибка: позиция ухудшилась (${formatEval(m.evalAfter, m.mateAfter)}).${bestPart}`;
-    case 'miss':
-      return `Упущенная возможность: был сильный удар ${m.bestMoveSan || ''}, но позиция остаётся игровой (${formatEval(m.evalAfter, m.mateAfter)}).`;
-    case 'blunder':
-      return `Зевок: резкая потеря позиции (${formatEval(m.evalAfter, m.mateAfter)}).${bestPart}`;
-  }
-}
-
-/**
- * Chess.com-style Game Rating estimation:
- * Anchors to average match rating, computes expected accuracy for that rating tier,
- * shifts by (accuracy - expectedAcc) + outcome bonus, and rounds cleanly to nearest 50.
- */
 function estimateGameElo(
   playerRating: number,
   opponentRating: number,
@@ -523,6 +495,9 @@ export async function analyzeGameWithStockfish(
 
     const bestMoveSan = uciToSan(fens[i], evBefore.bestMoveUci);
     const pvSan = pvUciToSan(fens[i], evBefore.pvUci, 4);
+    const bestPvUci = evBefore.pvUci.slice(0, 4);
+    const refutationUci = evAfter.pvUci.slice(0, 4);
+    const refutationSan = pvUciToSan(fens[i + 1], evAfter.pvUci, 4);
 
     const isKeyMoment =
       quality === 'blunder' ||
@@ -547,6 +522,9 @@ export async function analyzeGameWithStockfish(
       bestMoveUci: evBefore.bestMoveUci,
       bestMoveSan,
       pvSan,
+      bestPvUci,
+      refutationUci,
+      refutationSan,
       cpLoss,
       winProbBefore,
       winProbAfter,
@@ -555,9 +533,12 @@ export async function analyzeGameWithStockfish(
       isKeyMoment,
     };
 
+    const mistakeTag = classifyUserMistakeTag(baseMove, game);
+
     analyzedMoves.push({
       ...baseMove,
-      aiNote: buildDryLocalNote(baseMove),
+      mistakeTag,
+      aiNote: explainMoveChessCom({ ...baseMove, mistakeTag }, game),
     });
   }
 
@@ -599,6 +580,13 @@ export async function analyzeGameWithStockfish(
   const blackOutcome: 'win' | 'loss' | 'draw' =
     game.outcome === 'draw' ? 'draw' : game.userColor === 'b' ? game.outcome : game.outcome === 'win' ? 'loss' : 'win';
 
+  const mistakeTags: MistakeTag[] = [];
+  for (const m of analyzedMoves) {
+    if (m.mistakeTag && !mistakeTags.includes(m.mistakeTag)) {
+      mistakeTags.push(m.mistakeTag);
+    }
+  }
+
   return {
     gameId: game.id,
     reportVersion: CURRENT_REPORT_VERSION,
@@ -615,5 +603,6 @@ export async function analyzeGameWithStockfish(
     userPhases,
     moves: analyzedMoves,
     keyMomentPlies,
+    mistakeTags,
   };
 }

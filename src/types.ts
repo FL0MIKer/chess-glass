@@ -33,6 +33,29 @@ export interface ChessComGame {
   movesCount: number;
 }
 
+export type MistakeTag =
+  | 'hanging_piece'
+  | 'missed_capture'
+  | 'missed_mate'
+  | 'allowed_mate'
+  | 'opening_blunder'
+  | 'delayed_castle'
+  | 'lost_advantage'
+  | 'tactical_blunder'
+  | 'endgame_error';
+
+export interface GameCoachBrief {
+  praise: string;
+  praisePly?: number;
+  recurringAlert?: string;
+  linkedGameLabel?: string;
+  focusPly?: number;
+  openingAdvice: string;
+  suggestedAction: 'improve_opening' | 'try_new_opening' | 'fix_tactics';
+  suggestedTopic: string;
+  source: 'local' | 'ai';
+}
+
 export interface AnalyzedMove {
   ply: number; // 1-based half-move index
   moveNumber: number;
@@ -49,13 +72,17 @@ export interface AnalyzedMove {
   bestMoveUci: string;
   bestMoveSan: string;
   pvSan: string;
+  bestPvUci?: string[];
+  refutationUci?: string[];
+  refutationSan?: string;
+  mistakeTag?: MistakeTag;
   cpLoss: number; // >= 0 from moving player's perspective
   winProbBefore: number; // 0..100 for moving player
   winProbAfter: number; // 0..100 for moving player
   moveAccuracy: number; // 0..100
   quality: MoveQuality;
   isKeyMoment: boolean;
-  aiNote?: string; // Level-1 dry concise note from Gemini
+  aiNote?: string; // Chess.com-style concise explanation (upgraded by Gemini when key exists)
 }
 
 export interface MoveCounts {
@@ -92,6 +119,8 @@ export interface GameReport {
   userPhases: PhaseRating;
   moves: AnalyzedMove[];
   keyMomentPlies: number[];
+  mistakeTags?: MistakeTag[];
+  coachReview?: GameCoachBrief;
   aiSummary?: string; // Level-2 brief summary
   aiBatchDone?: boolean;
 }

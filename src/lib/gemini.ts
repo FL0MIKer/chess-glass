@@ -5,10 +5,19 @@ import type {
   ChessComGame,
   CoachMemory,
   CoachMessage,
+  GameCoachBrief,
   GameReport,
   PracticeItem,
+  PracticePly,
+  PracticeWhatIf,
 } from '../types';
 import { DEFAULT_PROXY_URL, saveSettings } from './db';
+import {
+  buildLocalGameCoachBrief,
+  buildLocalGrowthProfile,
+  findRecurringContext,
+  MISTAKE_TAG_META,
+} from './moveCoach';
 
 /**
  * Gemini API client routed strictly through the user's Google Apps Script proxy
@@ -231,41 +240,63 @@ export async function callGemini(
 }
 
 /* ============================================================================
-   LEVEL 1: Batch Move Insights (Dry, Ultra-Clear, Concise — 1 request per game)
+   LEVEL 1: Chess.com-Style Move Insights + Cross-Game Coach Brief (1 request)
    ============================================================================ */
 export async function generateLevel1BatchNotes(
   settings: AppSettings,
   onSettingsUpdated: (next: AppSettings) => void,
   game: ChessComGame,
-  report: GameReport
-): Promise<{ notes: Record<number, string>; summary: string }> {
+  report: GameReport,
+  allGames: ChessComGame[] = [],
+  allReports: Record<string, GameReport> = {},
+  memory: CoachMemory | null = null
+): Promise<{
+  notes: Record<number, string>;
+  summary: string;
+  coachReview: GameCoachBrief;
+}> {
+  const localBrief = buildLocalGameCoachBrief(game, report, allGames, allReports);
+  const recurring = findRecurringContext(game, report, allGames, allReports);
+
   const keyMoves = report.keyMomentPlies
-    .slice(0, 6)
+    .slice(0, 10)
     .map((ply) => report.moves.find((m) => m.ply === ply))
     .filter((m): m is AnalyzedMove => Boolean(m));
 
   if (keyMoves.length === 0) {
-    return { notes: {}, summary: '' };
+    return { notes: {}, summary: '', coachReview: localBrief };
   }
 
   const movesBlock = keyMoves
     .map((m) => {
       const side = m.color === 'w' ? 'Белые' : 'Чёрные';
       const who = m.color === game.userColor ? '(Пользователь)' : '(Соперник)';
-      return `ply=${m.ply} | ${m.moveNumber}${m.color === 'w' ? '.' : '...'} ${m.san} ${side} ${who} | качество=${m.quality} | оценка до=${(m.evalBefore / 100).toFixed(1)}, после=${(m.evalAfter / 100).toFixed(1)} | лучший ход движка=${m.bestMoveSan} | линия=${m.pvSan} | FEN_до=${m.fenBefore}`;
+      const tag = m.mistakeTag ? ` | тип=${MISTAKE_TAG_META[m.mistakeTag].title}` : '';
+      return `ply=${m.ply} | ${m.moveNumber}${m.color === 'w' ? '.' : '...'} ${m.san} ${side} ${who} | качество=${m.quality}${tag} | оценка до=${(m.evalBefore / 100).toFixed(1)}, после=${(m.evalAfter / 100).toFixed(1)} | лучше=${m.bestMoveSan} | лучшая линия=${m.pvSan} | опровержение=${m.refutationSan || '-'} | базовая_мысль=${m.aiNote || '-'}`;
     })
     .join('\n');
 
-  const prompt = `Партия: ${game.openingName} (${game.timeControl}). Пользователь играет ${game.userColor === 'w' ? 'белыми' : 'чёрными'}, результат: ${game.outcome}, точность пользователя ${report.userAccuracy}% (оценка уровня ${game.userColor === 'w' ? report.whiteEstimatedElo : report.blackEstimatedElo}).
+  const prompt = `Партия: ${game.openingName} (${game.timeControl}). Пользователь (${game.userRating} Эло) играет ${game.userColor === 'w' ? 'белыми' : 'чёрными'}, результат: ${game.outcome}, точность ${report.userAccuracy}%.
+
+Связь с прошлыми партиями:
+${recurring.summaryForPrompt}
+${memory?.recurringPatterns?.length ? `Известные привычки из памяти тренера: ${memory.recurringPatterns.join('; ')}` : ''}
 
 Ключевые ходы от Stockfish:
 ${movesBlock}
 
-Верни СТРОГО валидный JSON без markdown-обёртки вида:
+Верни СТРОГО валидный JSON без markdown-обёртки:
 {
-  "summary": "2–3 коротких живых предложения об итоге партии в целом",
+  "summary": "2 живых предложения об итоге партии по-человечески",
   "notes": {
-    "<ply>": "1–2 максимально сухих, чётких и сжатых предложения: что зевнул/нашёл и почему лучший ход сильнее"
+    "<ply>": "1–2 коротких человеческих предложения в стиле Chess.com Coach: ЧТО именно висит / какая угроза / почему лучший ход сильнее. Запрещены общие фразы вроде 'позиция ухудшилась' или 'потеря N пешки' без конкретики фигур и полей!"
+  },
+  "coachReview": {
+    "praise": "1 живое предложение-похвала за конкретный удачный ход пользователя",
+    "recurringAlert": "1–2 живых предложения на 'ты' о главной ошибке и связи с прошлыми партиями (если есть повтор — обязательно упомяни; если нет — разбери главный промах)",
+    "openingAdvice": "1 короткое предложение по дебюту '${game.openingName}' — дорабатывать его или попробовать другой вариант",
+    "suggestedAction": "improve_opening" | "try_new_opening" | "fix_tactics",
+    "suggestedTopic": "короткая тема для тренажёра в Практике (например: 'Защита в Итальянской партии' или 'Проверка вилок коня')"
   }
 }`;
 
@@ -273,14 +304,14 @@ ${movesBlock}
     systemInstruction: {
       parts: [
         {
-          text: 'Ты шахматный аналитик Stockfish. Для поля notes пиши на русском МАКСИМАЛЬНО сухо, чётко, без воды, эмодзи и вводных слов (1–2 коротких предложения на ход, опираясь строго на факты Stockfish, не выдумывай несуществующие ходы). Для поля summary — 2 живых понятных предложения об игре.',
+          text: 'Ты опытный шахматный тренер уровня Chess.com Coach, который объясняет ходы игроку рейтинга ~700–1200 Эло. Пиши на русском живо, конкретно и понятно: называй конкретные фигуры, поля, вилки и матовые угрозы. Опирайся строго на факты Stockfish, без воды и эмодзи.',
         },
       ],
     },
     contents: [{ role: 'user', parts: [{ text: prompt }] }],
     generationConfig: {
-      temperature: 0.25,
-      maxOutputTokens: 900,
+      temperature: 0.3,
+      maxOutputTokens: 1350,
       responseMimeType: 'application/json',
     },
   });
@@ -289,22 +320,41 @@ ${movesBlock}
   const parsed = JSON.parse(clean) as {
     summary?: string;
     notes?: Record<string, string>;
+    coachReview?: Partial<GameCoachBrief>;
   };
 
   const notes: Record<number, string> = {};
   if (parsed.notes) {
     for (const [k, v] of Object.entries(parsed.notes)) {
       const n = Number(k);
-      if (!Number.isNaN(n) && typeof v === 'string') {
+      if (!Number.isNaN(n) && typeof v === 'string' && v.trim()) {
         notes[n] = v.trim();
       }
     }
   }
-  return { notes, summary: (parsed.summary || '').trim() };
+
+  const aiRev = parsed.coachReview || {};
+  const coachReview: GameCoachBrief = {
+    praise: aiRev.praise?.trim() || localBrief.praise,
+    praisePly: localBrief.praisePly,
+    recurringAlert: aiRev.recurringAlert?.trim() || localBrief.recurringAlert,
+    linkedGameLabel: localBrief.linkedGameLabel,
+    focusPly: localBrief.focusPly,
+    openingAdvice: aiRev.openingAdvice?.trim() || localBrief.openingAdvice,
+    suggestedAction:
+      aiRev.suggestedAction &&
+      ['improve_opening', 'try_new_opening', 'fix_tactics'].includes(aiRev.suggestedAction)
+        ? aiRev.suggestedAction
+        : localBrief.suggestedAction,
+    suggestedTopic: aiRev.suggestedTopic?.trim() || localBrief.suggestedTopic,
+    source: 'ai',
+  };
+
+  return { notes, summary: (parsed.summary || '').trim(), coachReview };
 }
 
 /* ============================================================================
-   LEVEL 2: Single Game Human Discussion (Report AI Sheet)
+   LEVEL 2: Single Game Human Discussion (Report AI Sheet — cross-game aware!)
    ============================================================================ */
 export async function askGameCoach(
   settings: AppSettings,
@@ -314,14 +364,16 @@ export async function askGameCoach(
   currentMove: AnalyzedMove | null,
   history: CoachMessage[],
   userQuestion: string,
-  sandboxInfo?: { fen: string; evalText: string; bestSan: string } | null
+  sandboxInfo?: { fen: string; evalText: string; bestSan: string } | null,
+  memory: CoachMemory | null = null,
+  recurringSummary?: string
 ): Promise<string> {
   const keySummary = report.keyMomentPlies
     .slice(0, 8)
     .map((ply) => {
       const m = report.moves.find((mv) => mv.ply === ply);
       if (!m) return '';
-      return `${m.moveNumber}${m.color === 'w' ? '.' : '...'}${m.san} (${m.quality}, оценка ${(m.evalAfter / 100).toFixed(1)}, лучше ${m.bestMoveSan})`;
+      return `${m.moveNumber}${m.color === 'w' ? '.' : '...'}${m.san} (${m.quality}, лучше ${m.bestMoveSan}, опер=${m.refutationSan || '-'})`;
     })
     .filter(Boolean)
     .join('; ');
@@ -329,17 +381,28 @@ export async function askGameCoach(
   const currentCtx = sandboxInfo
     ? `Пользователь сейчас проверяет СВОЙ вариант на доске: FEN=${sandboxInfo.fen}, оценка Stockfish=${sandboxInfo.evalText}, лучший ход=${sandboxInfo.bestSan}.`
     : currentMove
-      ? `Текущий ход на доске: ${currentMove.moveNumber}${currentMove.color === 'w' ? '.' : '...'}${currentMove.san} (${currentMove.quality}), FEN=${currentMove.fenAfter}, оценка ${(currentMove.evalAfter / 100).toFixed(1)}, лучший ход был ${currentMove.bestMoveSan} (${currentMove.pvSan}).`
+      ? `Текущий ход на доске: ${currentMove.moveNumber}${currentMove.color === 'w' ? '.' : '...'}${currentMove.san} (${currentMove.quality}), оценка ${(currentMove.evalAfter / 100).toFixed(1)}, лучший ход был ${currentMove.bestMoveSan} (${currentMove.pvSan}), угроза/опровержение соперника: ${currentMove.refutationSan || 'нет'}.`
       : 'Начальная позиция партии.';
 
-  const systemText = `Ты личный шахматный тренер. Общайся с пользователем живо, естественно и по-человечески на «ты», как умный собеседник — без сухого канцелярита, без списков ради списков и без эмодзи.
-Опирайся строго на факты Stockfish, не выдумывай фигуры.
-Контекст партии:
+  const memoryBlock =
+    memory || recurringSummary
+      ? `История игрока (память между партиями):
+${recurringSummary || ''}
+${memory?.recurringPatterns?.length ? `Частые привычки: ${memory.recurringPatterns.join('; ')}` : ''}
+${memory?.weaknesses?.length ? `Зоны роста: ${memory.weaknesses.join('; ')}` : ''}`
+      : '';
+
+  const systemText = `Ты личный шахматный тренер для игрока ~${game.userRating} Эло. Общайся с пользователем живо, естественно и по-человечески на «ты» — без сухого отчётного тона, без списков ради списков и без эмодзи.
+Опирайся строго на факты Stockfish, не выдумывай фигуры. Если тебя спрашивают про альтернативные дебюты — предлагай простые, надёжные и понятные планы под рейтинг ${game.userRating}.
+
+Контекст текущей партии:
 - Дебют: ${game.openingName} (${game.timeControl})
 - Пользователь: ${game.userColor === 'w' ? 'Белые' : 'Чёрные'} (${game.userRating}), Соперник: ${game.opponentName} (${game.opponentRating})
-- Результат: ${game.outcome}, точность пользователя ${report.userAccuracy}%, уровень партии ${game.userColor === 'w' ? report.whiteEstimatedElo : report.blackEstimatedElo}
+- Результат: ${game.outcome}, точность пользователя ${report.userAccuracy}%
 - Ключевые моменты: ${keySummary}
-- ${currentCtx}`;
+- ${currentCtx}
+
+${memoryBlock}`;
 
   const contents = [
     ...history.slice(-8).map((m) => ({
@@ -363,6 +426,7 @@ export function buildLocalCoachSnapshot(
   games: ChessComGame[],
   reports: Record<string, GameReport>
 ): string {
+  const profile = buildLocalGrowthProfile(games, reports);
   const analyzed = games
     .filter((g) => reports[g.id])
     .slice(0, 20)
@@ -370,7 +434,12 @@ export function buildLocalCoachSnapshot(
       const r = reports[g.id];
       const uc = g.userColor === 'w' ? r.whiteCounts : r.blackCounts;
       const elo = g.userColor === 'w' ? r.whiteEstimatedElo : r.blackEstimatedElo;
-      return `${g.openingName} (${g.userColor === 'w' ? 'Б' : 'Ч'}, ${g.outcome}, точн.${r.userAccuracy}%, ур.${elo}, зевки:${uc.blunder}, упущено:${uc.miss || 0}, ошибки:${uc.mistake}, неточн:${uc.inaccuracy}, фазы: деб=${r.userPhases.opening}/мит=${r.userPhases.middlegame}/энд=${r.userPhases.endgame})`;
+      const tags = (r.mistakeTags || [])
+        .map((t) => MISTAKE_TAG_META[t]?.title)
+        .filter(Boolean)
+        .slice(0, 2)
+        .join(', ');
+      return `${g.openingName} (${g.userColor === 'w' ? 'Б' : 'Ч'}, ${g.outcome}, точн.${r.userAccuracy}%, ур.${elo}, зевки:${uc.blunder}, упущено:${uc.miss || 0}, ошибки:${uc.mistake}, фазы: деб=${r.userPhases.opening}/мит=${r.userPhases.middlegame}/энд=${r.userPhases.endgame}${tags ? `, паттерны:[${tags}]` : ''})`;
     });
 
   const avgAcc =
@@ -383,7 +452,14 @@ export function buildLocalCoachSnapshot(
         ).toFixed(1)
       : 'нет данных';
 
-  return `Всего загружено партий Chess.com: ${games.length}. Разобрано Stockfish: ${Object.keys(reports).length}. Средняя точность по последним: ${avgAcc}%.
+  const weakOp = profile.weakestOpening
+    ? `Слабый дебют: ${profile.weakestOpening.openingName} (${profile.weakestOpening.side === 'w' ? 'Б' : 'Ч'}, ${profile.weakestOpening.winRate}% из ${profile.weakestOpening.total}).`
+    : '';
+  const topFocus = profile.priorities.map((p) => `${p.title} (${p.badge})`).join('; ');
+
+  return `Всего загружено партий Chess.com: ${games.length}. Разобрано Stockfish: ${Object.keys(reports).length}. Текущий уровень ~${profile.currentElo} Эло (цель ${profile.targetElo}). Средняя точность по последним: ${avgAcc}%.
+${topFocus ? `Главные привычки и фокусы: ${topFocus}.` : ''}
+${weakOp}
 Последние разобранные партии:
 ${analyzed.join('\n') || 'Пока нет разобранных партий.'}`;
 }
@@ -507,7 +583,9 @@ export async function generateCustomPracticeDrill(
   "category": "trap" или "opening" или "tactic",
   "difficulty": "Базовый" или "Средний" или "Острый",
   "tagline": "Короткая суть в 5–8 слов",
-  "description": "2 понятных предложения о ловушке",
+  "description": "2 понятных предложения о ловушке/дебюте",
+  "goal": "Что мы хотим добиться в этой позиции",
+  "whyOpponentFalls": "Почему соперник на ~700–1200 Эло обычно ошибается здесь",
   "setupSanMoves": ["e4", "e5", "Nf3", ...],
   "drillMoves": [
     {
@@ -515,6 +593,16 @@ export async function generateCustomPracticeDrill(
       "opponentSan": "ответ соперника в SAN (или пустая строка на последнем шаге)",
       "prompt": "короткая подсказка что искать",
       "feedback": "короткое объяснение после верного хода"
+    }
+  ],
+  "whatIfs": [
+    {
+      "label": "А если 3... Be7?",
+      "afterMoveIdx": 4,
+      "movesSan": ["Be7", "d4"],
+      "verdict": "equal" или "still_works" или "careful",
+      "verdictLabel": "Ровная игра" или "Работает · перевес",
+      "explanation": "1–2 предложения как реагировать"
     }
   ]
 }`;
@@ -530,7 +618,7 @@ export async function generateCustomPracticeDrill(
     contents: [{ role: 'user', parts: [{ text: prompt }] }],
     generationConfig: {
       temperature: 0.3,
-      maxOutputTokens: 900,
+      maxOutputTokens: 1300,
       responseMimeType: 'application/json',
     },
   });
@@ -544,6 +632,8 @@ export async function generateCustomPracticeDrill(
     difficulty: 'Базовый' | 'Средний' | 'Острый';
     tagline: string;
     description: string;
+    goal?: string;
+    whyOpponentFalls?: string;
     setupSanMoves: string[];
     drillMoves: Array<{
       playerSan: string;
@@ -551,11 +641,40 @@ export async function generateCustomPracticeDrill(
       prompt: string;
       feedback: string;
     }>;
+    whatIfs?: Array<{
+      label: string;
+      afterMoveIdx: number;
+      movesSan: string[];
+      verdict?: 'still_works' | 'equal' | 'careful';
+      verdictLabel?: string;
+      explanation?: string;
+    }>;
   };
 
-  // Validate EVERY single move strictly via chess.js!
+  // Validate EVERY single move strictly via chess.js and build fullLinePlies!
   const chess = new Chess();
   const setupFormatted: string[] = [];
+  const fullLinePlies: PracticePly[] = [];
+
+  const pushPly = (mv: ReturnType<Chess['move']>, fen: string, note?: string, isTrapMove?: boolean) => {
+    const ply = fullLinePlies.length + 1;
+    fullLinePlies.push({
+      ply,
+      moveNumber: Math.floor((ply - 1) / 2) + 1,
+      color: mv.color,
+      san: mv.san,
+      from: mv.from,
+      to: mv.to,
+      fen,
+      captured: Boolean(mv.captured),
+      isCastle: mv.san.startsWith('O-O'),
+      isMate: mv.san.includes('#'),
+      isCheck: mv.san.includes('+') && !mv.san.includes('#'),
+      note,
+      isTrapMove,
+    });
+  };
+
   for (let i = 0; i < (data.setupSanMoves || []).length; i++) {
     const mv = chess.move(data.setupSanMoves[i]);
     if (!mv) {
@@ -563,9 +682,11 @@ export async function generateCustomPracticeDrill(
     }
     if (i % 2 === 0) setupFormatted.push(`${Math.floor(i / 2) + 1}.${mv.san}`);
     else setupFormatted.push(mv.san);
+    pushPly(mv, chess.fen(), undefined, false);
   }
 
   const startFen = chess.fen();
+  const trapStartPly = fullLinePlies.length;
   const steps: PracticeItem['steps'] = [];
 
   for (const dm of data.drillMoves || []) {
@@ -573,6 +694,7 @@ export async function generateCustomPracticeDrill(
     if (!pm) {
       throw new Error(`ИИ предложил нелегальный ход тренажёра: ${dm.playerSan}`);
     }
+    pushPly(pm, chess.fen(), dm.feedback, true);
     let opponentUci: string | undefined;
     let opponentSan: string | undefined;
     if (dm.opponentSan && dm.opponentSan.trim()) {
@@ -580,6 +702,7 @@ export async function generateCustomPracticeDrill(
       if (om) {
         opponentUci = `${om.from}${om.to}${om.promotion || ''}`;
         opponentSan = om.san;
+        pushPly(om, chess.fen(), undefined, true);
       }
     }
     steps.push({
@@ -596,6 +719,57 @@ export async function generateCustomPracticeDrill(
     throw new Error('Не удалось построить шаги тренировки');
   }
 
+  // Validate any optional What-Ifs gracefully (skip invalid ones without failing the drill)
+  const whatIfs: PracticeWhatIf[] = [];
+  for (let wIdx = 0; wIdx < (data.whatIfs || []).length; wIdx++) {
+    const w = data.whatIfs![wIdx];
+    const triggerPly = Math.max(0, Math.min(fullLinePlies.length - 1, w.afterMoveIdx || 0));
+    const baseFen = triggerPly === 0 ? new Chess().fen() : fullLinePlies[triggerPly - 1].fen;
+    try {
+      const wc = new Chess(baseFen);
+      const branchPlies: PracticePly[] = [];
+      let valid = (w.movesSan || []).length > 0;
+      for (let j = 0; j < (w.movesSan || []).length; j++) {
+        const bmv = wc.move(w.movesSan[j]);
+        if (!bmv) {
+          valid = false;
+          break;
+        }
+        const bPlyNum = triggerPly + j + 1;
+        branchPlies.push({
+          ply: bPlyNum,
+          moveNumber: Math.floor((bPlyNum - 1) / 2) + 1,
+          color: bmv.color,
+          san: bmv.san,
+          from: bmv.from,
+          to: bmv.to,
+          fen: wc.fen(),
+          captured: Boolean(bmv.captured),
+          isCastle: bmv.san.startsWith('O-O'),
+          isMate: bmv.san.includes('#'),
+          isCheck: bmv.san.includes('+') && !bmv.san.includes('#'),
+          note: j === 0 ? w.explanation : undefined,
+        });
+      }
+      if (valid && branchPlies.length > 0) {
+        whatIfs.push({
+          id: `wf-${Date.now()}-${wIdx}`,
+          label: w.label || `А если ${branchPlies[0].san}?`,
+          triggerPly,
+          verdict:
+            w.verdict && ['still_works', 'equal', 'careful'].includes(w.verdict)
+              ? w.verdict
+              : 'equal',
+          verdictLabel: w.verdictLabel || 'Альтернатива',
+          explanation: w.explanation || 'Развивайте фигуры и держите центр.',
+          branchPlies,
+        });
+      }
+    } catch {
+      // ignore invalid branch
+    }
+  }
+
   return {
     id: `custom-${Date.now()}`,
     title: data.title || requestTopic,
@@ -606,10 +780,14 @@ export async function generateCustomPracticeDrill(
     difficulty: data.difficulty || 'Средний',
     tagline: data.tagline || 'Добавлено через ИИ-тренера',
     description: data.description || '',
-    goal: data.tagline || data.description || 'Отработать ключевую тактическую идею.',
-    whyOpponentFalls: 'Соперник делает естественный ход, не замечая тактический удар.',
+    goal: data.goal || data.tagline || data.description || 'Отработать ключевую идею.',
+    whyOpponentFalls:
+      data.whyOpponentFalls || 'Соперник делает естественный ход, не замечая тактический удар.',
     startFen,
     setupMovesSan: setupFormatted.join(' '),
+    trapStartPly,
+    fullLinePlies,
+    whatIfs,
     steps,
     isCustom: true,
   };

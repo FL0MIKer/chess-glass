@@ -1,8 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess, type Square } from 'chess.js';
-import type { AppSettings, ChessComGame, GameReport, MoveQuality, PieceColor } from '../types';
+import type {
+  AppSettings,
+  ChessComGame,
+  CoachMemory,
+  GameReport,
+  MoveQuality,
+  PieceColor,
+  PracticeItem,
+} from '../types';
 import { saveReport } from '../lib/db';
 import { generateLevel1BatchNotes } from '../lib/gemini';
+import { buildLocalGameCoachBrief } from '../lib/moveCoach';
 import { playChessSound, preloadChessSounds } from '../lib/sound';
 import {
   analyzeGameWithStockfish,
@@ -28,12 +37,18 @@ import { qualityMeta, ReportStatsSheet } from './ReportStatsSheet';
 interface GameReportScreenProps {
   game: ChessComGame;
   existingReport: GameReport | null;
+  allGames: ChessComGame[];
+  allReports: Record<string, GameReport>;
+  coachMemory: CoachMemory | null;
+  catalog: PracticeItem[];
   settings: AppSettings;
   onSettingsUpdated: (next: AppSettings) => void;
   onReportReady: (report: GameReport) => void;
   onBack: () => void;
   onOpenSettings: () => void;
   onOpenGlobalCoach: () => void;
+  onOpenDrill: (item: PracticeItem) => void;
+  onAddCustomDrill: (item: PracticeItem) => Promise<void>;
   activeSheet: 'none' | 'stats' | 'ai';
   onSetActiveSheet: (sheet: 'none' | 'stats' | 'ai') => void;
 }
@@ -99,12 +114,18 @@ function stripDuplicatePrefix(note: string, hasBestPill: boolean): string {
 export const GameReportScreen: React.FC<GameReportScreenProps> = ({
   game,
   existingReport,
+  allGames,
+  allReports,
+  coachMemory,
+  catalog,
   settings,
   onSettingsUpdated,
   onReportReady,
   onBack,
   onOpenSettings,
   onOpenGlobalCoach,
+  onOpenDrill,
+  onAddCustomDrill,
   activeSheet,
   onSetActiveSheet,
 }) => {
@@ -161,10 +182,11 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
   const ribbonContainerRef = useRef<HTMLDivElement | null>(null);
   const ribbonItemRefs = useRef<Record<number, HTMLButtonElement | null>>({});
 
-  // Sandbox exploration state
+  // Sandbox / Show-Moves preview state
   const [sandboxFen, setSandboxFen] = useState<string | null>(null);
   const [sandboxLast, setSandboxLast] = useState<[string, string] | null>(null);
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
+  const [previewLabel, setPreviewLabel] = useState<string | null>(null);
 
   // Stage-2 Live deep Stockfish evaluation
   const [liveEval, setLiveEval] = useState<{
@@ -207,6 +229,7 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
       setSandboxFen(null);
       setSandboxLast(null);
       setSelectedSquare(null);
+      setPreviewLabel(null);
 
       const start = currentPlyRef.current;
       const diff = target - start;
@@ -337,11 +360,20 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
     if (!hasKey) return;
 
     aiTriggeredRef.current = true;
-    generateLevel1BatchNotes(settings, onSettingsUpdated, game, report)
-      .then(async ({ notes, summary }) => {
+    generateLevel1BatchNotes(
+      settings,
+      onSettingsUpdated,
+      game,
+      report,
+      allGames,
+      allReports,
+      coachMemory
+    )
+      .then(async ({ notes, summary, coachReview }) => {
         const updated: GameReport = {
           ...report,
           aiSummary: summary || report.aiSummary,
+          coachReview,
           aiBatchDone: true,
           moves: report.moves.map((m) =>
             notes[m.ply] ? { ...m, aiNote: notes[m.ply] } : m
@@ -432,6 +464,7 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
           setSandboxFen(c.fen());
           setSandboxLast([mv.from, mv.to]);
           setSelectedSquare(null);
+          setPreviewLabel(null);
           playSoundForMove({
             captured: Boolean(mv.captured),
             isCastle: mv.san.startsWith('O-O'),
@@ -511,7 +544,89 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
     setSandboxFen(null);
     setSandboxLast(null);
     setSelectedSquare(null);
+    setPreviewLabel(null);
     playChessSound('move');
+  };
+
+  /** Chess.com-style animated "Show Moves" line preview (refutation for blunders, best PV for misses) */
+  const previewLineData = useMemo(() => {
+    if (sandboxFen || !currentAnalyzed) return null;
+    const isError = ['blunder', 'mistake'].includes(currentAnalyzed.quality);
+    const isMissOrInacc = ['miss', 'inaccuracy'].includes(currentAnalyzed.quality);
+    if (!isError && !isMissOrInacc) return null;
+
+    const useRefutation = isError && (currentAnalyzed.refutationUci?.length || 0) > 0;
+    const startFenLine = useRefutation ? currentAnalyzed.fenAfter : currentAnalyzed.fenBefore;
+    const uciSeq = useRefutation
+      ? currentAnalyzed.refutationUci!.slice(0, 3)
+      : (currentAnalyzed.bestPvUci || (currentAnalyzed.bestMoveUci ? [currentAnalyzed.bestMoveUci] : [])).slice(0, 3);
+
+    if (uciSeq.length === 0) return null;
+    try {
+      const c = new Chess(startFenLine);
+      const frames: Array<{
+        fen: string;
+        from: string;
+        to: string;
+        san: string;
+        captured: boolean;
+        isCastle: boolean;
+        isCheck: boolean;
+        isMate: boolean;
+      }> = [];
+      for (const u of uciSeq) {
+        if (!u || u.length < 4) break;
+        const mv = c.move({
+          from: u.slice(0, 2) as Square,
+          to: u.slice(2, 4) as Square,
+          promotion: (u[4] as 'q' | 'r' | 'b' | 'n') || undefined,
+        });
+        if (!mv) break;
+        frames.push({
+          fen: c.fen(),
+          from: mv.from,
+          to: mv.to,
+          san: mv.san,
+          captured: Boolean(mv.captured),
+          isCastle: mv.san.startsWith('O-O'),
+          isMate: mv.san.includes('#'),
+          isCheck: mv.san.includes('+') && !mv.san.includes('#'),
+        });
+      }
+      if (frames.length === 0) return null;
+      return {
+        title: useRefutation ? 'Как наказывает соперник' : 'Лучшая линия',
+        lineStr: frames.map((f) => f.san).join(' '),
+        frames,
+      };
+    } catch {
+      return null;
+    }
+  }, [sandboxFen, currentAnalyzed]);
+
+  const handleShowMoves = () => {
+    if (!previewLineData) return;
+    cancelCascade();
+    const { frames, title, lineStr } = previewLineData;
+    setSelectedSquare(null);
+    setPreviewLabel(`${title}: ${lineStr}`);
+
+    let idx = 0;
+    const playFrame = () => {
+      const f = frames[idx];
+      if (!f) return;
+      setBoardAnimMs(220);
+      setSandboxFen(f.fen);
+      setSandboxLast([f.from, f.to]);
+      playSoundForMove(f, idx < frames.length - 1);
+      idx++;
+      if (idx < frames.length) {
+        cascadeTimerRef.current = window.setTimeout(playFrame, 560);
+      } else {
+        cascadeTimerRef.current = null;
+      }
+    };
+    playFrame();
   };
 
   const stepPly = (delta: number) => {
@@ -630,6 +745,13 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
   const keyTotal = report?.keyMomentPlies.length || 0;
   const currentKeyIdx = report ? report.keyMomentPlies.indexOf(currentPly) : -1;
   const sandboxTurnColor: PieceColor = activeFen.split(' ')[1] === 'b' ? 'b' : 'w';
+  const activeCoachBrief = useMemo(
+    () =>
+      report
+        ? report.coachReview || buildLocalGameCoachBrief(game, report, allGames, allReports)
+        : null,
+    [report, game, allGames, allReports]
+  );
 
   return (
     <div className="h-dvh w-full flex flex-col justify-between overflow-hidden pt-safe pb-safe relative z-10 view-enter">
@@ -690,11 +812,14 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
             <button
               type="button"
               onClick={() => onSetActiveSheet('ai')}
-              className="w-9 h-9 rounded-full lg-btn-glass flex items-center justify-center relative"
-              title="Обсудить партию с ИИ"
+              className="h-9 px-3 rounded-full lg-btn-glass flex items-center gap-1.5 relative border border-[#dec088]/25"
+              title="Разбор с тренером"
             >
-              <IconSpark className="text-ac" size={16} />
-              <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-ac" />
+              <IconSpark className="text-ac" size={14} />
+              <span className="text-[11.5px] font-medium text-[#f4f2ee]">Тренер</span>
+              {activeCoachBrief && (
+                <span className="w-1.5 h-1.5 rounded-full bg-ac animate-pulse" />
+              )}
             </button>
           </div>
         </header>
@@ -825,7 +950,7 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
                 onClick={exitSandbox}
                 className="px-2.5 py-0.5 rounded-full text-[11px] bg-ac-soft text-ac border border-ac shrink-0"
               >
-                Сброс
+                {previewLabel ? 'Вернуться' : 'Сброс'}
               </button>
             ) : (
               <span className="text-[11px] tnums text-white/[0.58] shrink-0">
@@ -900,40 +1025,44 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
             style={{ backgroundColor: cardTone.bar }}
           />
 
-          <div className="flex items-center justify-between gap-2 pl-1">
-            <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex items-center justify-between gap-1.5 pl-1">
+            <div className="flex items-center gap-1 min-w-0">
               {sandboxFen ? (
-                <span className="micro-dot bg-ac" />
+                <span className="micro-dot bg-ac shrink-0" />
               ) : currentAnalyzed ? (
-                <MoveBadgeIcon quality={currentAnalyzed.quality} size={18} />
+                <MoveBadgeIcon quality={currentAnalyzed.quality} size={17} />
               ) : (
-                <span className="micro-dot bg-[#7ca4cc]" />
+                <span className="micro-dot bg-[#7ca4cc] shrink-0" />
               )}
 
-              <span className="text-[13px] font-semibold tnums text-[#f4f2ee] flex items-center gap-1 truncate">
+              <span className="text-[12.5px] font-semibold tnums text-[#f4f2ee] flex items-center gap-0.5 shrink-0">
                 {sandboxFen ? (
-                  'Свой вариант'
+                  previewLabel ? (
+                    'Показ линии'
+                  ) : (
+                    'Свой вариант'
+                  )
                 ) : currentParsed ? (
                   <>
                     <span className="text-white/[0.52] font-normal">
                       {currentParsed.moveNumber}
                       {currentParsed.color === 'w' ? '.' : '...'}
                     </span>
-                    <FigurineSan san={currentParsed.san} color={currentParsed.color} iconSize={14} />
+                    <FigurineSan san={currentParsed.san} color={currentParsed.color} iconSize={13} />
                   </>
                 ) : (
-                  'Начальная позиция'
+                  'Старт'
                 )}
               </span>
 
               {!sandboxFen && moveMeta && (
-                <span className="text-xs text-white/[0.64] shrink-0">{moveMeta.label}</span>
+                <span className="text-[11.5px] text-white/[0.64] truncate">{moveMeta.label}</span>
               )}
 
               {/* Compact Eval Delta Badge */}
               {evalDeltaPawns !== null && (
                 <span
-                  className="text-[10.5px] font-medium tnums px-1.5 py-[1px] rounded-md shrink-0"
+                  className="text-[10.5px] font-medium tnums px-1 py-[1px] rounded-md shrink-0"
                   style={{
                     background:
                       evalDeltaPawns < 0
@@ -948,34 +1077,49 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
               )}
             </div>
 
-            {/* Clickable Best-Move Pill (previews engine's best move directly on the board!) */}
-            {hasClickableBest ? (
-              <button
-                type="button"
-                onClick={handlePreviewBestMove}
-                className="px-2.5 py-1 rounded-full text-[11.5px] tnums bg-[#1a1d26] border border-[#dec088]/30 text-ac hover:bg-[#dec088]/15 active:scale-95 transition-all flex items-center gap-1 shrink-0"
-                title="Показать лучший ход на доске"
-              >
-                <span className="text-white/[0.58] text-[10.5px]">Лучше</span>
-                <FigurineSan
-                  san={sandboxFen ? liveEval!.bestSan : currentAnalyzed!.bestMoveSan}
-                  color={sandboxFen ? sandboxTurnColor : currentAnalyzed!.color}
-                  iconSize={13}
-                  className="font-medium text-ac"
-                />
-              </button>
-            ) : currentParsed?.isMate && !sandboxFen ? (
-              <span className="text-xs text-ac font-medium shrink-0">Мат</span>
-            ) : currentAnalyzed && !sandboxFen ? (
-              <span className="text-[11px] text-[#89c7a6] shrink-0">Точно</span>
-            ) : null}
+            {/* Right Pills: Show Moves (Chess.com style) + Clickable Best-Move */}
+            <div className="flex items-center gap-1 shrink-0">
+              {previewLineData && !sandboxFen && (
+                <button
+                  type="button"
+                  onClick={handleShowMoves}
+                  className="px-2 py-0.5 rounded-full text-[11px] bg-white/[0.06] border border-white/[0.12] text-[#f4f2ee] hover:bg-white/[0.11] active:scale-95 transition-all shrink-0"
+                  title="Разыграть вариант на доске"
+                >
+                  Показать
+                </button>
+              )}
+
+              {hasClickableBest ? (
+                <button
+                  type="button"
+                  onClick={handlePreviewBestMove}
+                  className="px-2 py-0.5 rounded-full text-[11px] tnums bg-[#1a1d26] border border-[#dec088]/30 text-ac hover:bg-[#dec088]/15 active:scale-95 transition-all flex items-center gap-1 shrink-0"
+                  title="Показать лучший ход на доске"
+                >
+                  <span className="text-white/[0.58] text-[10px]">Лучше</span>
+                  <FigurineSan
+                    san={sandboxFen ? liveEval!.bestSan : currentAnalyzed!.bestMoveSan}
+                    color={sandboxFen ? sandboxTurnColor : currentAnalyzed!.color}
+                    iconSize={12}
+                    className="font-medium text-ac"
+                  />
+                </button>
+              ) : currentParsed?.isMate && !sandboxFen ? (
+                <span className="text-xs text-ac font-medium shrink-0">Мат</span>
+              ) : currentAnalyzed && !sandboxFen ? (
+                <span className="text-[11px] text-[#89c7a6] shrink-0">Точно</span>
+              ) : null}
+            </div>
           </div>
 
           <p className="pl-1 text-[12.5px] leading-[1.38] text-white/[0.76] min-h-[34px] line-clamp-2">
             {sandboxFen
-              ? liveEval
-                ? `Оценка ветки ${evalText}. Нажми на пилюлю справа, чтобы посмотреть ответ движка.`
-                : 'Движок оценивает твой вариант в реальном времени...'
+              ? previewLabel
+                ? `${previewLabel}${liveEval ? ` (${evalText})` : ''}`
+                : liveEval
+                  ? `Оценка ветки ${evalText}. Нажми на пилюлю справа, чтобы посмотреть ответ движка.`
+                  : 'Движок оценивает твой вариант в реальном времени...'
               : cleanMoveNote
                 ? cleanMoveNote
                 : analyzing
@@ -1054,6 +1198,11 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
         onSettingsUpdated={onSettingsUpdated}
         game={game}
         report={report}
+        coachBrief={activeCoachBrief}
+        allGames={allGames}
+        allReports={allReports}
+        coachMemory={coachMemory}
+        catalog={catalog}
         currentMove={currentAnalyzed}
         sandboxInfo={
           sandboxFen
@@ -1064,6 +1213,12 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
               }
             : null
         }
+        onJumpToPly={(ply) => {
+          onSetActiveSheet('none');
+          animateToPly(ply);
+        }}
+        onOpenDrill={onOpenDrill}
+        onAddCustomDrill={onAddCustomDrill}
         onClose={() => onSetActiveSheet('none')}
         onOpenSettings={onOpenSettings}
         onOpenGlobalCoach={onOpenGlobalCoach}

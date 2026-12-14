@@ -297,7 +297,28 @@ export const App: React.FC = () => {
   };
 
   const handleReportReady = (rep: GameReport) => {
-    setReports((prev) => ({ ...prev, [rep.gameId]: rep }));
+    const wasNew = !reports[rep.gameId];
+    const nextReports = { ...reports, [rep.gameId]: rep };
+    setReports(nextReports);
+
+    // Silently keep AI Coach long-term memory fresh as user analyzes new games (every 3 newly analyzed games)
+    const hasKey = settings.apiKeys.some((k) => k.key.trim().length > 0);
+    const totalNow = Object.keys(nextReports).length;
+    const prevCount = coachMemory?.analyzedGamesCount || 0;
+    if (wasNew && hasKey && totalNow - prevCount >= 3) {
+      synthesizeCoachMemory(
+        settings,
+        handleSaveSettings,
+        games,
+        nextReports,
+        fullCatalog.map((c) => ({ id: c.id, title: c.title, opening: c.opening }))
+      )
+        .then(async (mem) => {
+          await saveCoachMemory(mem);
+          setCoachMemory(mem);
+        })
+        .catch(() => {});
+    }
   };
 
   const handleAddCustomDrill = async (item: PracticeItem) => {
@@ -342,6 +363,10 @@ export const App: React.FC = () => {
           <GameReportScreen
             game={activeGame}
             existingReport={reports[activeGame.id] || null}
+            allGames={games}
+            allReports={reports}
+            coachMemory={coachMemory}
+            catalog={fullCatalog}
             settings={settings}
             onSettingsUpdated={handleSaveSettings}
             onReportReady={handleReportReady}
@@ -357,6 +382,14 @@ export const App: React.FC = () => {
               setActiveGame(null);
               setActiveTab('coach');
             }}
+            onOpenDrill={(item) => {
+              stockfishEngine.stopCurrent();
+              setReportSheet('none');
+              setActiveGame(null);
+              setPracticeSheet('none');
+              setActiveDrill(item);
+            }}
+            onAddCustomDrill={handleAddCustomDrill}
             activeSheet={reportSheet}
             onSetActiveSheet={setReportSheet}
           />
@@ -424,6 +457,11 @@ export const App: React.FC = () => {
                 catalog={fullCatalog}
                 memory={coachMemory}
                 onMemoryUpdated={setCoachMemory}
+                onSelectDrill={(item) => {
+                  setPracticeSheet('none');
+                  setActiveDrill(item);
+                }}
+                onAddCustomDrill={handleAddCustomDrill}
                 onOpenSettings={() => setSettingsOpen(true)}
               />
             )}
