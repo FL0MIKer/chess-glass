@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#171a22" />
+      <stop offset="100%" stop-color="#0a0b0e" />
+    </linearGradient>
+    <radialGradient id="glow" cx="78%" cy="18%" r="65%">
+      <stop offset="0%" stop-color="#C8A96E" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#C8A96E" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="glass" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.02" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)" />
+  <rect width="512" height="512" rx="116" fill="url(#glow)" />
+  <rect x="44" y="44" width="424" height="424" rx="88" fill="url(#glass)" stroke="#ffffff" stroke-opacity="0.14" stroke-width="3" />
+  <!-- Architectural Staunton King/Crown silhouette in Champagne -->
+  <g fill="none" stroke="#C8A96E" stroke-width="18" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M256 122v44M234 144h44" />
+    <path d="M174 348h164" />
+    <path d="M162 384h188" />
+    <path d="M188 348l-28-108c-6-22 14-42 36-34l60 22 60-22c22-8 42 12 36 34l-28 108" fill="#C8A96E" fill-opacity="0.14" />
+  </g>
+</svg>
