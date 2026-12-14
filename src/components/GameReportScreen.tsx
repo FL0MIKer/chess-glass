@@ -1113,7 +1113,7 @@ export const GameReportScreen: React.FC<GameReportScreenProps> = ({
             </div>
           </div>
 
-          <p className="pl-1 text-[12.5px] leading-[1.38] text-white/[0.76] min-h-[34px] line-clamp-2">
+          <p className="pl-1 text-[12px] leading-[1.35] text-white/[0.78] min-h-[33px] line-clamp-3">
             {sandboxFen
               ? previewLabel
                 ? `${previewLabel}${liveEval ? ` (${evalText})` : ''}`

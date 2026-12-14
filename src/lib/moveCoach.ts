@@ -1,4 +1,4 @@
-import { Chess, type PieceSymbol, type Square } from 'chess.js';
+import { Chess, type Color, type PieceSymbol, type Square } from 'chess.js';
 import type {
   AnalyzedMove,
   AppSettings,
@@ -45,6 +45,24 @@ const PIECE_GEN: Record<PieceSymbol, string> = {
   k: 'короля',
 };
 
+const PIECE_DAT: Record<PieceSymbol, string> = {
+  p: 'пешке',
+  n: 'коню',
+  b: 'слону',
+  r: 'ладье',
+  q: 'ферзю',
+  k: 'королю',
+};
+
+const PIECE_INSTR: Record<PieceSymbol, string> = {
+  p: 'пешкой',
+  n: 'конём',
+  b: 'слоном',
+  r: 'ладьёй',
+  q: 'ферзём',
+  k: 'королём',
+};
+
 export const MISTAKE_TAG_META: Record<MistakeTag, { title: string; shortTip: string }> = {
   hanging_piece: {
     title: 'Незащищённые фигуры под боем',
@@ -84,7 +102,9 @@ export const MISTAKE_TAG_META: Record<MistakeTag, { title: string; shortTip: str
   },
 };
 
-function parseUci(uci?: string): { from: Square; to: Square; promotion?: 'q' | 'r' | 'b' | 'n' } | null {
+function parseUci(
+  uci?: string
+): { from: Square; to: Square; promotion?: 'q' | 'r' | 'b' | 'n' } | null {
   if (!uci || uci.length < 4) return null;
   const from = uci.slice(0, 2) as Square;
   const to = uci.slice(2, 4) as Square;
@@ -96,9 +116,10 @@ function safeMoveUci(fen: string, uci?: string) {
   const parsed = parseUci(uci);
   if (!parsed) return null;
   try {
-    const c = new Chess(fen);
-    const mv = c.move(parsed);
-    return mv ? { move: mv, after: c, before: new Chess(fen) } : null;
+    const before = new Chess(fen);
+    const after = new Chess(fen);
+    const mv = after.move(parsed);
+    return mv ? { move: mv, after, before } : null;
   } catch {
     return null;
   }
@@ -108,240 +129,653 @@ function capFirst(s: string): string {
   return s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
 }
 
-/** Detect if opponent's reply creates a double attack / fork on >=2 valuable or undefended targets */
-function findForkTargets(chessAfterRef: Chess, oppColor: PieceColor, victimColor: PieceColor): string[] {
-  const targets: string[] = [];
-  const board = chessAfterRef.board();
+function sqCoords(sq: string): [number, number] {
+  return [sq.charCodeAt(0) - 97, Number(sq[1]) - 1];
+}
+
+function coordsToSq(f: number, r: number): Square | null {
+  if (f < 0 || f > 7 || r < 0 || r > 7) return null;
+  return `${String.fromCharCode(97 + f)}${r + 1}` as Square;
+}
+
+function totalMaterial(chess: Chess, color: Color): number {
+  let pts = 0;
+  const board = chess.board();
   for (let r = 0; r < 8; r++) {
     for (let f = 0; f < 8; f++) {
       const cell = board[r][f];
-      if (!cell || cell.color !== victimColor) continue;
-      const sq = cell.square;
-      const attackers = chessAfterRef.attackers(sq, oppColor);
-      if (attackers.length === 0) continue;
-      const defenders = chessAfterRef.attackers(sq, victimColor);
-      if (cell.type === 'k' || cell.type === 'q' || (PIECE_VALUES[cell.type] >= 3 && defenders.length === 0)) {
-        targets.push(`${PIECE_NOM[cell.type]} на ${sq}`);
+      if (!cell || cell.color !== color || cell.type === 'k') continue;
+      pts += PIECE_VALUES[cell.type];
+    }
+  }
+  return pts;
+}
+
+interface PvMaterialResult {
+  netGainForPersp: number; // positive = perspective gained material by end of PV
+  firstSan: string;
+  lineSan: string;
+  endedInMate: boolean;
+  mateByPersp: boolean;
+  netPieceLabel: string;
+}
+
+function describeMaterialAmount(diff: number, capsForPersp: PieceSymbol[], capsForOther: PieceSymbol[]): string {
+  if (diff >= 7) return 'ферзя';
+  if (diff >= 4) return 'ладью';
+  if (diff === 3) {
+    if (capsForPersp.length === 1 && (capsForPersp[0] === 'n' || capsForPersp[0] === 'b')) {
+      return PIECE_ACC[capsForPersp[0]];
+    }
+    return 'лёгкую фигуру';
+  }
+  if (diff === 2) {
+    const wonRook = capsForPersp.includes('r') && (capsForOther.includes('b') || capsForOther.includes('n'));
+    return wonRook ? 'качество' : 'две пешки';
+  }
+  if (diff === 1) return 'пешку';
+  return 'материал';
+}
+
+/**
+ * Multi-ply PV simulator: calculates TRUE net material swing at the end of a PV line
+ * (instead of naively stopping at ply 1 capture before recaptures happen!).
+ */
+function simulatePvMaterial(
+  startFen: string,
+  uciList: string[] | undefined,
+  perspectiveColor: PieceColor
+): PvMaterialResult | null {
+  if (!uciList || uciList.length === 0) return null;
+  try {
+    const c = new Chess(startFen);
+    const otherColor: PieceColor = perspectiveColor === 'w' ? 'b' : 'w';
+    const startDiff = totalMaterial(c, perspectiveColor) - totalMaterial(c, otherColor);
+
+    const sans: string[] = [];
+    const capsPersp: PieceSymbol[] = [];
+    const capsOther: PieceSymbol[] = [];
+    let endedInMate = false;
+    let mateByPersp = false;
+
+    for (const u of uciList.slice(0, 4)) {
+      const parsed = parseUci(u);
+      if (!parsed) break;
+      const mv = c.move(parsed);
+      if (!mv) break;
+      sans.push(mv.san);
+      if (mv.captured) {
+        if (mv.color === perspectiveColor) capsPersp.push(mv.captured);
+        else capsOther.push(mv.captured);
+      }
+      if (c.isCheckmate()) {
+        endedInMate = true;
+        mateByPersp = mv.color === perspectiveColor;
+        break;
+      }
+    }
+
+    if (sans.length === 0) return null;
+    const endDiff = totalMaterial(c, perspectiveColor) - totalMaterial(c, otherColor);
+    const netGainForPersp = endDiff - startDiff;
+
+    return {
+      netGainForPersp,
+      firstSan: sans[0],
+      lineSan: sans.join(' '),
+      endedInMate,
+      mateByPersp,
+      netPieceLabel: describeMaterialAmount(Math.abs(netGainForPersp), capsPersp, capsOther),
+    };
+  } catch {
+    return null;
+  }
+}
+
+interface HangingInfo {
+  square: Square;
+  type: PieceSymbol;
+  value: number;
+  undefended: boolean;
+  overloaded: boolean;
+  lowerAttacker: boolean;
+}
+
+/** Detect pieces in real danger (undefended under attack, overloaded, or attacked by a cheaper piece) */
+function findHangingPieces(chess: Chess, sideToProtect: PieceColor): HangingInfo[] {
+  const opp: PieceColor = sideToProtect === 'w' ? 'b' : 'w';
+  const out: HangingInfo[] = [];
+  const board = chess.board();
+
+  for (let r = 0; r < 8; r++) {
+    for (let f = 0; f < 8; f++) {
+      const cell = board[r][f];
+      if (!cell || cell.color !== sideToProtect || cell.type === 'k') continue;
+      const atks = chess.attackers(cell.square, opp);
+      if (atks.length === 0) continue;
+      const defs = chess.attackers(cell.square, sideToProtect);
+
+      let minAtkVal = 99;
+      for (const aSq of atks) {
+        const aPiece = chess.get(aSq);
+        if (aPiece) minAtkVal = Math.min(minAtkVal, PIECE_VALUES[aPiece.type]);
+      }
+
+      const undefended = defs.length === 0;
+      const overloaded = atks.length > defs.length;
+      const lowerAttacker = minAtkVal < PIECE_VALUES[cell.type];
+
+      if (undefended || overloaded || lowerAttacker) {
+        out.push({
+          square: cell.square,
+          type: cell.type,
+          value: PIECE_VALUES[cell.type],
+          undefended,
+          overloaded,
+          lowerAttacker,
+        });
       }
     }
   }
-  return targets;
+  return out.sort((a, b) => b.value - a.value);
 }
 
-/** Inspect opponent's refutation line on fenAfter to produce concrete Chess.com-like explanation */
-function describeBadMove(
-  m: Omit<AnalyzedMove, 'aiNote'>,
-  game: ChessComGame
+/** Detect pins created by a sliding piece landing on toSq */
+function detectPin(
+  chessAfter: Chess,
+  moverColor: PieceColor,
+  toSq: Square,
+  pieceType: PieceSymbol
+): { pinnedType: PieceSymbol; pinnedSq: Square; behindType: PieceSymbol; behindSq: Square } | null {
+  if (pieceType !== 'b' && pieceType !== 'r' && pieceType !== 'q') return null;
+  const dirs: Array<[number, number]> = [];
+  if (pieceType === 'b' || pieceType === 'q') dirs.push([1, 1], [1, -1], [-1, 1], [-1, -1]);
+  if (pieceType === 'r' || pieceType === 'q') dirs.push([1, 0], [-1, 0], [0, 1], [0, -1]);
+
+  const [f0, r0] = sqCoords(toSq);
+  for (const [df, dr] of dirs) {
+    let firstEnemy: { type: PieceSymbol; sq: Square } | null = null;
+    for (let step = 1; step < 8; step++) {
+      const sq = coordsToSq(f0 + df * step, r0 + dr * step);
+      if (!sq) break;
+      const p = chessAfter.get(sq);
+      if (!p) continue;
+      if (p.color === moverColor) break;
+      if (!firstEnemy) {
+        if (p.type === 'k') break; // direct check, not a pin
+        firstEnemy = { type: p.type, sq };
+      } else {
+        if (
+          p.type === 'k' ||
+          ((p.type === 'q' || p.type === 'r') &&
+            firstEnemy.type !== 'p' &&
+            PIECE_VALUES[p.type] >= PIECE_VALUES[firstEnemy.type] + 2)
+        ) {
+          return {
+            pinnedType: firstEnemy.type,
+            pinnedSq: firstEnemy.sq,
+            behindType: p.type,
+            behindSq: sq,
+          };
+        }
+        break;
+      }
+    }
+  }
+  return null;
+}
+
+/** Detect forks created from toSq, or meaningful single/double attacks on valuable/undefended enemy pieces */
+function detectAttacksFromSquare(chessAfter: Chess, moverColor: PieceColor, toSq: Square) {
+  const opp: PieceColor = moverColor === 'w' ? 'b' : 'w';
+  const movedPiece = chessAfter.get(toSq);
+  if (!movedPiece) return { forkTargets: [], directThreats: [] };
+
+  const moverVal = PIECE_VALUES[movedPiece.type];
+  const board = chessAfter.board();
+  const forkTargets: Array<{ type: PieceSymbol; square: Square; text: string; val: number }> = [];
+  const directThreats: Array<{ type: PieceSymbol; square: Square; text: string; val: number }> = [];
+
+  for (let r = 0; r < 8; r++) {
+    for (let f = 0; f < 8; f++) {
+      const cell = board[r][f];
+      if (!cell || cell.color !== opp) continue;
+      if (!chessAfter.attackers(cell.square, moverColor).includes(toSq)) continue;
+
+      const defs = chessAfter.attackers(cell.square, opp).length;
+      const targetVal = PIECE_VALUES[cell.type];
+      const text =
+        cell.type === 'k' ? 'короля' : `${PIECE_ACC[cell.type]} на ${cell.square}`;
+
+      if (cell.type === 'k' || cell.type === 'q' || targetVal > moverVal || (defs === 0 && targetVal >= 3)) {
+        forkTargets.push({ type: cell.type, square: cell.square, text, val: targetVal });
+      }
+      if (cell.type === 'q' || cell.type === 'r' || (targetVal >= 3 && (defs === 0 || targetVal > moverVal))) {
+        directThreats.push({ type: cell.type, square: cell.square, text, val: targetVal });
+      }
+    }
+  }
+
+  forkTargets.sort((a, b) => b.val - a.val);
+  directThreats.sort((a, b) => b.val - a.val);
+  return { forkTargets, directThreats };
+}
+
+/** Detect discovered attacks when a piece vacates fromSq */
+function detectDiscoveredAttack(
+  chessAfter: Chess,
+  moverColor: PieceColor,
+  fromSq: Square,
+  toSq: Square
+): { attacker: PieceSymbol; target: PieceSymbol; targetSq: Square } | null {
+  const opp: PieceColor = moverColor === 'w' ? 'b' : 'w';
+  const [f0, r0] = sqCoords(fromSq);
+  const dirs: Array<[number, number]> = [
+    [1, 0], [-1, 0], [0, 1], [0, -1],
+    [1, 1], [1, -1], [-1, 1], [-1, -1],
+  ];
+
+  for (const [df, dr] of dirs) {
+    const isDiag = df !== 0 && dr !== 0;
+    let friendlySlider: PieceSymbol | null = null;
+    for (let s = 1; s < 8; s++) {
+      const sq = coordsToSq(f0 - df * s, r0 - dr * s);
+      if (!sq) break;
+      const p = chessAfter.get(sq);
+      if (!p) continue;
+      if (p.color === moverColor && (p.type === 'q' || (isDiag ? p.type === 'b' : p.type === 'r'))) {
+        friendlySlider = p.type;
+      }
+      break;
+    }
+    if (!friendlySlider) continue;
+
+    for (let s = 0; s < 8; s++) {
+      const sq = coordsToSq(f0 + df * s, r0 + dr * s);
+      if (!sq) break;
+      if (sq === fromSq) continue;
+      if (sq === toSq) break;
+      const p = chessAfter.get(sq);
+      if (!p) continue;
+      if (p.color === opp && PIECE_VALUES[p.type] >= 5) {
+        return { attacker: friendlySlider, target: p.type, targetSq: sq };
+      }
+      break;
+    }
+  }
+  return null;
+}
+
+/** Detect connected rooks on 1st/8th rank */
+function areRooksConnected(chess: Chess, color: PieceColor): boolean {
+  const rank = color === 'w' ? 0 : 7;
+  const rookFiles: number[] = [];
+  for (let f = 0; f < 8; f++) {
+    const sq = coordsToSq(f, rank)!;
+    const p = chess.get(sq);
+    if (p && p.color === color && p.type === 'r') rookFiles.push(f);
+  }
+  if (rookFiles.length < 2) return false;
+  for (let f = rookFiles[0] + 1; f < rookFiles[1]; f++) {
+    if (chess.get(coordsToSq(f, rank)!)) return false;
+  }
+  return true;
+}
+
+/** Check if file has no friendly pawns (semi-open) or no pawns at all (open) */
+function fileOpenStatus(chess: Chess, fileIdx: number, color: PieceColor): 'open' | 'semi' | 'closed' {
+  let ownPawns = 0;
+  let oppPawns = 0;
+  for (let r = 1; r <= 6; r++) {
+    const p = chess.get(coordsToSq(fileIdx, r)!);
+    if (p && p.type === 'p') {
+      if (p.color === color) ownPawns++;
+      else oppPawns++;
+    }
+  }
+  if (ownPawns === 0 && oppPawns === 0) return 'open';
+  if (ownPawns === 0) return 'semi';
+  return 'closed';
+}
+
+export interface PrevMoveContext {
+  to: string;
+  captured?: boolean;
+  san: string;
+}
+
+/**
+ * Concrete Chess.com-style action explainer for ANY move (either played move or bestMove).
+ * Always names specific pieces, squares, threats, rescues, pins, forks, or positional plans.
+ */
+function describeMoveAction(
+  fenBefore: string,
+  uci: string,
+  tense: 'present' | 'past',
+  prevMove?: PrevMoveContext,
+  moveNumber = 10
 ): string {
+  const sim = safeMoveUci(fenBefore, uci);
+  if (!sim) return '';
+  const { move: mv, after, before } = sim;
+  const moverColor = mv.color as PieceColor;
+  const oppColor: PieceColor = moverColor === 'w' ? 'b' : 'w';
+  const V = tense === 'present';
+
+  // 1. Checkmate
+  if (mv.san.includes('#')) {
+    return V ? `Ставит мат ходом ${mv.san}!` : `ставил мат сразу`;
+  }
+
+  // 2. Castling
+  if (mv.san.startsWith('O-O')) {
+    return V
+      ? 'Уводит короля в рокировку и подключает ладью в игру.'
+      : 'уводил короля в безопасную рокировку и включал ладью';
+  }
+
+  // 3. Pawn promotion
+  if (mv.promotion) {
+    return V
+      ? `Проводит проходную пешку в ферзи на ${mv.to}.`
+      : `проводил пешку в ферзи на ${mv.to}`;
+  }
+
+  const hangingBefore = findHangingPieces(before, moverColor);
+  const hangingAfter = findHangingPieces(after, moverColor);
+  const rescuedMovedPiece =
+    hangingBefore.some((h) => h.square === mv.from) &&
+    !hangingAfter.some((h) => h.square === mv.to);
+
+  // 4. Rescuing a hanging/attacked piece (high priority when playing out of danger)
+  if (rescuedMovedPiece && !mv.captured) {
+    const saved = `${PIECE_ACC[mv.piece]}`;
+    const attacks = detectAttacksFromSquare(after, moverColor, mv.to);
+    if (attacks.directThreats.length > 0) {
+      return V
+        ? `Уводит ${saved} из-под боя на ${mv.to} с ответным нападением на ${attacks.directThreats[0].text}.`
+        : `уводил ${saved} из-под боя на ${mv.to}, контратакуя ${attacks.directThreats[0].text}`;
+    }
+    return V
+      ? `Уводит ${saved} из-под боя на безопасное поле ${mv.to}.`
+      : `уводил ${saved} из-под боя на безопасное поле ${mv.to}`;
+  }
+
+  // 5. Captures (Recapture vs Forking capture vs Free capture vs Winning capture vs Equal trade)
+  const attacks = detectAttacksFromSquare(after, moverColor, mv.to);
+  if (mv.captured) {
+    const capAcc = PIECE_ACC[mv.captured];
+    const isRecapture = Boolean(prevMove?.captured && prevMove.to === mv.to);
+    if (isRecapture) {
+      return V
+        ? `Ответное взятие на ${mv.to} восстанавливает материальное равновесие.`
+        : `забирал обратно на ${mv.to}, восстанавливая равновесие`;
+    }
+    if (attacks.forkTargets.length >= 2) {
+      const t1 = attacks.forkTargets[0].text;
+      const t2 = attacks.forkTargets[1].text;
+      return V
+        ? `Вилка: забирает ${capAcc} на ${mv.to} и одновременно атакует ${t1} и ${t2}.`
+        : `забирал ${capAcc} на ${mv.to} с вилкой на ${t1} и ${t2}`;
+    }
+    const targetWasDefended = before.attackers(mv.to, oppColor).length > 0;
+    const undefAdj = mv.captured === 'p' || mv.captured === 'r' ? 'незащищённую' : 'незащищённого';
+    if (!targetWasDefended) {
+      return V
+        ? `Забирает ${undefAdj} ${capAcc} на ${mv.to}.`
+        : `забирал ${undefAdj} ${capAcc} на ${mv.to}`;
+    }
+    if (PIECE_VALUES[mv.captured] > PIECE_VALUES[mv.piece]) {
+      return V
+        ? `Выигрывает ${capAcc} на ${mv.to} за более дешёвую фигуру.`
+        : `выигрывал ${capAcc} на ${mv.to}`;
+    }
+    return V
+      ? `Разменивает ${PIECE_ACC[mv.captured]} на ${mv.to} и упрощает позицию.`
+      : `выгодно менялся на ${mv.to}`;
+  }
+
+  // 6. Non-capture Fork (attacks >=2 targets)
+  if (attacks.forkTargets.length >= 2) {
+    const t1 = attacks.forkTargets[0].text;
+    const t2 = attacks.forkTargets[1].text;
+    return V
+      ? `Ставит вилку: одновременно под ударом ${t1} и ${t2}.`
+      : `атаковал сразу две цели — ${t1} и ${t2}`;
+  }
+
+  // 7. Pin
+  const pin = detectPin(after, moverColor, mv.to, mv.piece);
+  if (pin) {
+    return V
+      ? `Связывает ${PIECE_ACC[pin.pinnedType]} на ${pin.pinnedSq} с ${PIECE_INSTR[pin.behindType]} на ${pin.behindSq}.`
+      : `связывал ${PIECE_ACC[pin.pinnedType]} на ${pin.pinnedSq} с ${PIECE_INSTR[pin.behindType]} на ${pin.behindSq}`;
+  }
+
+  // 8. Discovered attack
+  const disc = detectDiscoveredAttack(after, moverColor, mv.from, mv.to);
+  if (disc) {
+    return V
+      ? `Вскрывает линию ${PIECE_DAT[disc.attacker]} — под ударом ${PIECE_ACC[disc.target]} на ${disc.targetSq}.`
+      : `открывал атаку ${PIECE_GEN[disc.attacker]} на ${PIECE_ACC[disc.target]} (${disc.targetSq})`;
+  }
+
+  // 9. Defending a previously hanging friendly piece!
+  const defendedPiece = hangingBefore.find(
+    (hb) =>
+      hb.square !== mv.from &&
+      !hangingAfter.some((ha) => ha.square === hb.square)
+  );
+  if (defendedPiece) {
+    return V
+      ? `Защищает ${PIECE_ACC[defendedPiece.type]} на ${defendedPiece.square} от взятия.`
+      : `надёжно защищал ${PIECE_ACC[defendedPiece.type]} на ${defendedPiece.square}`;
+  }
+
+  // 10. Direct attack on Queen / Rook / undefended minor piece
+  if (attacks.directThreats.length > 0) {
+    const main = attacks.directThreats[0].text;
+    return V
+      ? `Нападает на ${main} и перехватывает инициативу.`
+      : `создавал прямое нападение на ${main}`;
+  }
+
+  // 11. Check
+  if (mv.san.includes('+')) {
+    return V
+      ? `Даёт активный шах королю и заставляет соперника защищаться.`
+      : `давал темповый шах королю`;
+  }
+
+  // 12. Specific Positional / Opening Plans (NO generic clichés!)
+  // 12a. Preparing d4 / d5 with c3 / c6
+  if (mv.piece === 'p' && ((moverColor === 'w' && mv.to === 'c3') || (moverColor === 'b' && mv.to === 'c6'))) {
+    const breakSq = moverColor === 'w' ? 'd4' : 'd5';
+    return V
+      ? `Готовит продвижение пешки на ${breakSq}, чтобы захватить центр.`
+      : `подготавливал удар в центре на ${breakSq}`;
+  }
+
+  // 12b. Italian/Spanish Bishop aiming at f7/f2
+  if (mv.piece === 'b' && ((moverColor === 'w' && mv.to === 'c4') || (moverColor === 'b' && mv.to === 'c5'))) {
+    const weakF = moverColor === 'w' ? 'f7' : 'f2';
+    return V
+      ? `Выводит слона на ${mv.to} с прицелом на слабое поле ${weakF}.`
+      : `ставил слона на ${mv.to} с давлением на ${weakF}`;
+  }
+
+  // 12c. Minor piece development from back rank
+  const backRank = moverColor === 'w' ? '1' : '8';
+  if ((mv.piece === 'n' || mv.piece === 'b') && mv.from[1] === backRank && moveNumber <= 14) {
+    return V
+      ? `Развивает ${PIECE_ACC[mv.piece]} на ${mv.to} и усиливает контроль центра.`
+      : `развивал ${PIECE_ACC[mv.piece]} на ${mv.to} в центр`;
+  }
+
+  // 12d. Connecting rooks
+  if (!areRooksConnected(before, moverColor) && areRooksConnected(after, moverColor)) {
+    return V
+      ? `Соединяет ладьи на последней горизонтали — развитие завершено.`
+      : `завершал развитие и соединял ладьи`;
+  }
+
+  // 12e. Central pawn push
+  if (mv.piece === 'p' && ['e4', 'd4', 'e5', 'd5', 'c4', 'c5'].includes(mv.to)) {
+    return V
+      ? `Захватывает пространство в центре пешкой ${mv.san}.`
+      : `боролся за центр ходом ${mv.san}`;
+  }
+
+  // 12f. Rook to open or semi-open file
+  if (mv.piece === 'r') {
+    const [fIdx] = sqCoords(mv.to);
+    const fStat = fileOpenStatus(after, fIdx, moverColor);
+    if (fStat !== 'closed') {
+      const fName = mv.to[0];
+      return V
+        ? `Ставит ладью на ${fStat === 'open' ? 'открытую' : 'полуоткрытую'} вертикаль ${fName}.`
+        : `занимал ладьёй ${fStat === 'open' ? 'открытую' : 'полуоткрытую'} линию ${fName}`;
+    }
+  }
+
+  // 12g. Endgame king activation
+  if (mv.piece === 'k' && moveNumber >= 25) {
+    return V
+      ? `Активизирует короля на ${mv.to} ближе к центру в эндшпиле.`
+      : `подводил короля на ${mv.to} к центру эндшпиля`;
+  }
+
+  // 12h. Retreat/reposition minor or major piece
+  if (mv.piece === 'q' || mv.piece === 'r' || mv.piece === 'n' || mv.piece === 'b') {
+    return V
+      ? `Переводит ${PIECE_ACC[mv.piece]} на ${mv.to}, улучшая взаимодействие фигур.`
+      : `переводил ${PIECE_ACC[mv.piece]} на более активное поле ${mv.to}`;
+  }
+
+  return V
+    ? `Продвигает пешку на ${mv.to}, укрепляя пешечную цепь.`
+    : `укреплял структуру ходом ${mv.san}`;
+}
+
+/**
+ * 2-Part Chess.com Game Review Explainer:
+ * - For mistakes/blunders/misses/inaccuracies: (1) exact tactical consequence over multi-ply PV
+ *   + (2) concrete reason why bestMoveSan was stronger.
+ * - For strong/book moves: concrete chess action achieved on the board.
+ */
+export function explainMoveChessCom(
+  m: Omit<AnalyzedMove, 'aiNote'>,
+  game: ChessComGame,
+  prevMove?: PrevMoveContext
+): string {
+  const isWeak =
+    m.quality === 'blunder' ||
+    m.quality === 'miss' ||
+    m.quality === 'mistake' ||
+    m.quality === 'inaccuracy';
+
+  if (!isWeak) {
+    if (m.quality === 'book') {
+      const action = describeMoveAction(m.fenBefore, m.uci, 'present', prevMove, m.moveNumber);
+      return `Теория (${game.openingName}): ${action.charAt(0).toLowerCase() + action.slice(1)}`;
+    }
+    return describeMoveAction(m.fenBefore, m.uci, 'present', prevMove, m.moveNumber);
+  }
+
   const moverColor = m.color;
   const oppColor: PieceColor = moverColor === 'w' ? 'b' : 'w';
-  const bestMove = safeMoveUci(m.fenBefore, m.bestMoveUci);
-  const refStep = safeMoveUci(m.fenAfter, m.refutationUci?.[0]);
-
-  const bestSuffix =
-    m.bestMoveSan && m.bestMoveSan !== m.san ? ` Лучше было ${m.bestMoveSan}.` : '';
+  const bestDesc =
+    m.bestMoveUci && m.bestMoveSan && m.bestMoveSan !== m.san
+      ? describeMoveAction(m.fenBefore, m.bestMoveUci, 'past', prevMove, m.moveNumber)
+      : '';
+  const bestSentence =
+    bestDesc && m.bestMoveSan && m.bestMoveSan !== m.san
+      ? ` Ход ${m.bestMoveSan} ${bestDesc}.`
+      : m.bestMoveSan && m.bestMoveSan !== m.san
+        ? ` Лучше было ${m.bestMoveSan}.`
+        : '';
 
   // 1. Allowed forced mate
   if (
     m.mateAfter !== undefined &&
     ((moverColor === 'w' && m.mateAfter < 0) || (moverColor === 'b' && m.mateAfter > 0))
   ) {
-    const movesToMate = Math.abs(m.mateAfter);
+    const nMate = Math.abs(m.mateAfter);
     const refHint = m.refutationSan ? ` после ${m.refutationSan}` : '';
-    return `Этот ход позволяет сопернику поставить форсированный мат в ${movesToMate}${refHint}.${bestSuffix}`;
+    return `Этот ход позволяет сопернику поставить мат в ${nMate}${refHint}.${bestSentence}`;
   }
 
-  // 2. Missed forced mate
-  if (m.quality === 'miss' && bestMove?.move.san.includes('#')) {
-    return `Упущен мат в 1 ход: ${bestMove.move.san} завершал партию сразу.`;
-  }
-
-  // 3. Missed winning capture or key tactical blow
-  if (m.quality === 'miss' && bestMove) {
-    if (bestMove.move.captured) {
-      const capAcc = PIECE_ACC[bestMove.move.captured];
-      return `Упущено выгодное взятие: можно было забрать ${capAcc} на ${bestMove.move.to} ходом ${bestMove.move.san}.`;
+  // 2. Missed opportunity ('miss') -> describe what bestMove achieved!
+  if (m.quality === 'miss') {
+    const pvBest = simulatePvMaterial(m.fenBefore, m.bestPvUci, moverColor);
+    if (pvBest?.endedInMate && pvBest.mateByPersp) {
+      return `Упущен форсированный мат — ход ${m.bestMoveSan} завершал партию.`;
     }
-    if (bestMove.move.san.includes('+')) {
-      return `Упущен сильный шах ${bestMove.move.san}, который перехватывал атаку.`;
+    if (pvBest && pvBest.netGainForPersp >= 1) {
+      return `Упущен шанс выиграть ${pvBest.netPieceLabel}: ход ${m.bestMoveSan} ${bestDesc || 'перехватывал атаку'}.`;
     }
-    if (m.pvSan) {
-      return `Упущен сильный шанс: ход ${bestMove.move.san} давал решающий перевес (${m.pvSan}).`;
+    if (bestDesc && m.bestMoveSan) {
+      return `Упущена сильная возможность: ход ${m.bestMoveSan} ${bestDesc}.`;
     }
   }
 
-  // 4. Refutation wins a hanging or higher-value piece immediately
+  // 3. Multi-ply PV refutation analysis (accurate net material loss + piece safety!)
+  const pvRef = simulatePvMaterial(m.fenAfter, m.refutationUci, oppColor);
+  const cAfter = (() => {
+    try {
+      return new Chess(m.fenAfter);
+    } catch {
+      return null;
+    }
+  })();
+  const hangingAfter = cAfter ? findHangingPieces(cAfter, moverColor) : [];
+  const topHanging = hangingAfter[0];
+
+  if (pvRef && pvRef.netGainForPersp >= 1) {
+    const lostWhat = pvRef.netPieceLabel;
+    if (topHanging && (topHanging.undefended || topHanging.overloaded)) {
+      if (topHanging.undefended) {
+        return `${capFirst(PIECE_NOM[topHanging.type])} на ${topHanging.square} остаётся без защиты — соперник выигрывает ${lostWhat} после ${pvRef.firstSan}.${bestSentence}`;
+      }
+      return `${capFirst(PIECE_NOM[topHanging.type])} на ${topHanging.square} перегружен — соперник выигрывает ${lostWhat} после ${pvRef.firstSan}.${bestSentence}`;
+    }
+    return `Соперник выигрывает ${lostWhat} в варианте после ${pvRef.firstSan}.${bestSentence}`;
+  }
+
+  // 4. Check 1st refutation move tactics (fork, pin, check, attacking hanging piece)
+  const refStep = safeMoveUci(m.fenAfter, m.refutationUci?.[0]);
   if (refStep) {
-    const rm = refStep.move;
-    const afterRef = refStep.after;
-
-    if (rm.captured) {
-      const lostPiece = rm.captured;
-      const victimDefenders = refStep.before.attackers(rm.to, moverColor);
-      const movedSamePiece = rm.to === m.to;
-
-      if (victimDefenders.length === 0) {
-        if (movedSamePiece) {
-          return `Фигура встала под бой на ${rm.to} без защиты — соперник сразу забирает ${PIECE_ACC[lostPiece]} ходом ${rm.san}.${bestSuffix}`;
-        }
-        return `Этот ход оставляет ${PIECE_ACC[lostPiece]} на ${rm.to} без защиты — соперник забирает ходом ${rm.san}.${bestSuffix}`;
-      }
-
-      if (PIECE_VALUES[lostPiece] > PIECE_VALUES[rm.piece]) {
-        return `Подставляется более ценная фигура: соперник выигрывает ${PIECE_ACC[lostPiece]} на ${rm.to} после ${rm.san}.${bestSuffix}`;
-      }
-
-      if (movedSamePiece) {
-        return `Невыгодный размен на ${rm.to} после ${rm.san} стоит материала.${bestSuffix}`;
-      }
-      return `Соперник сразу бьёт на ${rm.to} ходом ${rm.san} и выигрывает ${PIECE_ACC[lostPiece]}.${bestSuffix}`;
+    const refAtk = detectAttacksFromSquare(refStep.after, oppColor, refStep.move.to);
+    if (refAtk.forkTargets.length >= 2) {
+      return `Попадает под двойной удар ходом ${refStep.move.san} — под боем ${refAtk.forkTargets[0].text} и ${refAtk.forkTargets[1].text}.${bestSentence}`;
     }
-
-    // 5. Refutation gives check or creates a fork / double attack
-    if (rm.san.includes('+')) {
-      const forkTargets = findForkTargets(afterRef, oppColor, moverColor);
-      if (forkTargets.length >= 2) {
-        return `Этот ход попадает под вилку с шахом (${rm.san}) — под ударом ${forkTargets.slice(0, 2).join(' и ')}.${bestSuffix}`;
-      }
-      return `Соперник перехватывает инициативу шахом ${rm.san}, король теряет надёжное укрытие.${bestSuffix}`;
+    const refPin = detectPin(refStep.after, oppColor, refStep.move.to, refStep.move.piece);
+    if (refPin) {
+      return `Соперник связывает ${PIECE_ACC[refPin.pinnedType]} на ${refPin.pinnedSq} ходом ${refStep.move.san}.${bestSentence}`;
     }
-
-    const forkTargets = findForkTargets(afterRef, oppColor, moverColor);
-    if (forkTargets.length >= 2) {
-      return `Ход ${rm.san} создаёт двойной удар: одновременно под боем ${forkTargets.slice(0, 2).join(' и ')}.${bestSuffix}`;
+    if (refStep.move.san.includes('+')) {
+      return `Соперник перехватывает инициативу шахом ${refStep.move.san}.${bestSentence}`;
     }
   }
 
-  // 6. Check if a user piece became undefended & attacked on fenAfter even if refutation didn't grab immediately
-  try {
-    const cAfter = new Chess(m.fenAfter);
-    const board = cAfter.board();
-    for (let r = 0; r < 8; r++) {
-      for (let f = 0; f < 8; f++) {
-        const cell = board[r][f];
-        if (!cell || cell.color !== moverColor || cell.type === 'k') continue;
-        const atk = cAfter.attackers(cell.square, oppColor).length;
-        const def = cAfter.attackers(cell.square, moverColor).length;
-        if (atk > 0 && def === 0 && PIECE_VALUES[cell.type] >= 3) {
-          return `${capFirst(PIECE_NOM[cell.type])} на ${cell.square} остаётся без защиты под ударом соперника.${bestSuffix}`;
-        }
-      }
-    }
-  } catch {
-    // ignore
+  // 5. Undefended / overloaded piece left behind even without immediate grab in PV
+  if (topHanging && topHanging.value >= 3) {
+    const label = topHanging.undefended ? 'без защиты' : 'под двойным ударом';
+    return `${capFirst(PIECE_NOM[topHanging.type])} на ${topHanging.square} остаётся ${label}.${bestSentence}`;
   }
 
-  // 7. Best move was castling / saving king or developing in opening
-  if (bestMove?.move.san.startsWith('O-O')) {
-    return `Король остаётся в опасном центре — нужно было срочно уйти в рокировку (${bestMove.move.san}).`;
+  // 6. Missed castling / tactical inaccuracy with concrete explanation of bestMoveSan
+  if (bestDesc && m.bestMoveSan && m.bestMoveSan !== m.san) {
+    if (m.quality === 'inaccuracy') {
+      return `Неточность: сильнее было ${m.bestMoveSan} — этот ход ${bestDesc}.`;
+    }
+    return `Упущена инициатива: вместо этого ход ${m.bestMoveSan} ${bestDesc}.`;
   }
-  if (m.moveNumber <= 10 && m.quality === 'mistake') {
-    return `Нарушение темпа в дебюте (${game.openingName}): соперник опережает в развитии.${bestSuffix}`;
-  }
+
   if (m.quality === 'inaccuracy') {
-    if (bestMove?.move.captured) {
-      return `Неточность: сильнее было забрать ${PIECE_ACC[bestMove.move.captured]} ходом ${bestMove.move.san}.`;
-    }
-    return `Ход упускает точность — соперник получает более активную контригру.${bestSuffix}`;
+    return `Небольшая неточность: у соперника появляется более удобная игра.${bestSentence}`;
   }
-  if (m.quality === 'blunder') {
-    return `Грубый просчёт: инициатива и оценка резко уходят к сопернику.${bestSuffix}`;
-  }
-  return `Уступка инициативы: этот ход ослабляет позицию.${bestSuffix}`;
-}
-
-function describeGoodMove(m: Omit<AnalyzedMove, 'aiNote'>, game: ChessComGame): string {
-  const bestSuffix =
-    m.bestMoveSan && m.bestMoveSan !== m.san && m.quality === 'good'
-      ? ` Также заслуживало внимания ${m.bestMoveSan}.`
-      : '';
-
-  if (m.quality === 'book') {
-    return `Теоретический ход дебюта «${game.openingName}» — развивает фигуры по плану.`;
-  }
-
-  const played = safeMoveUci(m.fenBefore, m.uci);
-  if (played) {
-    const mv = played.move;
-    const after = played.after;
-    const oppColor: PieceColor = m.color === 'w' ? 'b' : 'w';
-
-    if (mv.san.includes('#')) {
-      return `Решающий матовый удар ${mv.san} — партия завершена!`;
-    }
-    if (mv.san.startsWith('O-O')) {
-      return 'Рокировка вовремя уводит короля в безопасность и включает ладью в игру.';
-    }
-    if (mv.promotion) {
-      return `Проходная пешка дошла до поля превращения (${mv.san}) и создаёт решающий перевес.`;
-    }
-    if (mv.captured) {
-      const capAcc = PIECE_ACC[mv.captured];
-      if (m.quality === 'brilliant') {
-        return `Блестящее взятие ${capAcc} ходом ${mv.san} — жёсткая тактика переворачивает игру!`;
-      }
-      if (m.quality === 'great') {
-        return `Единственный точный ответ ${mv.san} забирает ${capAcc} и наказывает промах соперника.`;
-      }
-      return `Точное взятие ${capAcc} на ${mv.to} улучшает материальный баланс.${bestSuffix}`;
-    }
-
-    if (m.quality === 'brilliant') {
-      return `Блестящая жертва ${mv.san}: вскрывает атаку на короля соперника!`;
-    }
-    if (m.quality === 'great') {
-      return `Единственный ход ${mv.san}, который удерживает или перехватывает инициативу.`;
-    }
-
-    if (mv.san.includes('+')) {
-      return `Активный шах ${mv.san} выбивает короля соперника из ритма и даёт темп.`;
-    }
-
-    // Check if move attacks opponent Queen or Rook or undefended minor piece
-    const board = after.board();
-    for (let r = 0; r < 8; r++) {
-      for (let f = 0; f < 8; f++) {
-        const cell = board[r][f];
-        if (!cell || cell.color !== oppColor) continue;
-        if (after.attackers(cell.square, m.color).includes(mv.to)) {
-          if (cell.type === 'q' || cell.type === 'r') {
-            return `Активный ход ${mv.san} сразу атакует ${PIECE_ACC[cell.type]} соперника на ${cell.square}.${bestSuffix}`;
-          }
-        }
-      }
-    }
-
-    if (m.moveNumber <= 12 && (mv.piece === 'n' || mv.piece === 'b')) {
-      return `Своевременное развитие ${PIECE_GEN[mv.piece]} на ${mv.to} усиливает контроль центра.${bestSuffix}`;
-    }
-    if (mv.piece === 'p' && ['e4', 'd4', 'e5', 'd5', 'c4', 'c5'].includes(mv.to)) {
-      return `Захват пространства в центре ходом ${mv.san} открывает линии для фигур.${bestSuffix}`;
-    }
-    if (mv.piece === 'r') {
-      return `Ладья занимает активную линию на ${mv.to} и давит на позицию соперника.${bestSuffix}`;
-    }
-  }
-
-  if (m.quality === 'best') {
-    return `Сильнейший выбор в позиции: сохраняет точный контроль над ключевыми полями.`;
-  }
-  return `Надёжный ход ${m.san}, поддерживающий баланс и структуру.${bestSuffix}`;
-}
-
-/** Generate Chess.com-style concrete explanation for any move using real board tactics */
-export function explainMoveChessCom(
-  m: Omit<AnalyzedMove, 'aiNote'>,
-  game: ChessComGame
-): string {
-  if (
-    m.quality === 'blunder' ||
-    m.quality === 'miss' ||
-    m.quality === 'mistake' ||
-    m.quality === 'inaccuracy'
-  ) {
-    return describeBadMove(m, game);
-  }
-  return describeGoodMove(m, game);
+  return `Просчёт в позиции — инициатива переходит к сопернику.${bestSentence}`;
 }
 
 /** Classify user errors into concrete habit tags across games */
@@ -418,7 +852,6 @@ export function findRecurringContext(
     userErrors.map((m) => m.mistakeTag!).filter(Boolean)
   );
 
-  // Scan recent OTHER analyzed games (newest first)
   const otherGames = [...allGames]
     .filter((g) => g.id !== currentGame.id && allReports[g.id])
     .sort((a, b) => b.endTime - a.endTime)
@@ -452,7 +885,6 @@ export function findRecurringContext(
     }
   }
 
-  // Opening stats across all loaded games for this exact opening + color
   const sameOpeningGames = allGames.filter(
     (g) => g.openingName === currentGame.openingName && g.userColor === currentGame.userColor
   );
@@ -500,7 +932,7 @@ export function findRecurringContext(
   };
 }
 
-/** Build instant structured Coach Review immediately after Stockfish finishes (no wait for API!) */
+/** Build instant structured Coach Review immediately after Stockfish finishes */
 export function buildLocalGameCoachBrief(
   currentGame: ChessComGame,
   currentReport: GameReport,
@@ -510,7 +942,6 @@ export function buildLocalGameCoachBrief(
   const userMoves = currentReport.moves.filter((m) => m.color === currentGame.userColor);
   const rec = findRecurringContext(currentGame, currentReport, allGames, allReports);
 
-  // 1. Find best praise move
   const praisePriority = (q: AnalyzedMove['quality']) =>
     q === 'brilliant' ? 5 : q === 'great' ? 4 : q === 'best' ? 3 : q === 'good' ? 2 : 1;
   const goodCandidates = userMoves
@@ -525,7 +956,6 @@ export function buildLocalGameCoachBrief(
     ? `На ${starMove.moveNumber}-м ходу здорово сыграл ${starMove.san} — ${rawStarNote}`
     : `Точность партии ${currentReport.userAccuracy.toFixed(1)}% — хороший темп игры.`;
 
-  // 2. Main mistake or recurring pattern across games
   const worstMove = [...userMoves]
     .filter((m) => ['blunder', 'miss', 'mistake'].includes(m.quality))
     .sort((a, b) => b.cpLoss - a.cpLoss)[0];
@@ -541,10 +971,9 @@ export function buildLocalGameCoachBrief(
     const meta = MISTAKE_TAG_META[rec.recurringTag];
     recurringAlert = `На ${focusMove.moveNumber}-м ходу (${focusMove.san}) снова сработал паттерн «${meta.title}» — похожее уже было в партии ${rec.linkedGameLabel}. ${meta.shortTip}`;
   } else if (focusMove) {
-    recurringAlert = `Ключевой момент на ${focusMove.moveNumber}-м ходу (${focusMove.san}): ${focusMove.aiNote || 'позиция резко изменилась.'}`;
+    recurringAlert = `Ключевой момент на ${focusMove.moveNumber}-м ходу (${focusMove.san}): ${focusMove.aiNote || 'соперник перехватил инициативу.'}`;
   }
 
-  // 3. Opening advice
   const openingMistake = userMoves.find(
     (m) => m.moveNumber <= 10 && ['blunder', 'mistake'].includes(m.quality)
   );
@@ -618,7 +1047,6 @@ export function buildLocalGrowthProfile(
     750;
   const targetElo = Math.max(800, Math.ceil((latestElo + 120) / 100) * 100);
 
-  // Count mistake tags across recent games (including standalone analyzed reports like sample game)
   const tagCounts = new Map<MistakeTag, { moves: number; games: Set<string> }>();
   if (analyzedGames.length > 0) {
     for (const g of analyzedGames) {
@@ -647,7 +1075,6 @@ export function buildLocalGrowthProfile(
     (a, b) => b[1].games.size - a[1].games.size || b[1].moves - a[1].moves
   );
 
-  // Check clean streak on opening errors
   const cleanOpeningStreak = (() => {
     let streak = 0;
     for (const g of analyzedGames) {
@@ -693,7 +1120,6 @@ export function buildLocalGrowthProfile(
     });
   }
 
-  // Opening stats across loaded games
   const opMap = new Map<string, OpeningStatSummary>();
   for (const g of games.slice(0, 50)) {
     const key = `${g.openingName}::${g.userColor}`;

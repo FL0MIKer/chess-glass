@@ -258,10 +258,22 @@ export async function generateLevel1BatchNotes(
   const localBrief = buildLocalGameCoachBrief(game, report, allGames, allReports);
   const recurring = findRecurringContext(game, report, allGames, allReports);
 
-  const keyMoves = report.keyMomentPlies
-    .slice(0, 10)
-    .map((ply) => report.moves.find((m) => m.ply === ply))
-    .filter((m): m is AnalyzedMove => Boolean(m));
+  // Select up to 14 key/notable moves (blunders, misses, mistakes, brilliants, greats + top inaccuracies)
+  const keySet = new Set<number>(report.keyMomentPlies);
+  const keyMoves = report.moves
+    .filter(
+      (m) =>
+        keySet.has(m.ply) ||
+        m.quality === 'inaccuracy'
+    )
+    .sort((a, b) => {
+      const aKey = keySet.has(a.ply) ? 1 : 0;
+      const bKey = keySet.has(b.ply) ? 1 : 0;
+      if (aKey !== bKey) return bKey - aKey;
+      return b.cpLoss - a.cpLoss;
+    })
+    .slice(0, 14)
+    .sort((a, b) => a.ply - b.ply);
 
   if (keyMoves.length === 0) {
     return { notes: {}, summary: '', coachReview: localBrief };
@@ -272,7 +284,7 @@ export async function generateLevel1BatchNotes(
       const side = m.color === 'w' ? 'Белые' : 'Чёрные';
       const who = m.color === game.userColor ? '(Пользователь)' : '(Соперник)';
       const tag = m.mistakeTag ? ` | тип=${MISTAKE_TAG_META[m.mistakeTag].title}` : '';
-      return `ply=${m.ply} | ${m.moveNumber}${m.color === 'w' ? '.' : '...'} ${m.san} ${side} ${who} | качество=${m.quality}${tag} | оценка до=${(m.evalBefore / 100).toFixed(1)}, после=${(m.evalAfter / 100).toFixed(1)} | лучше=${m.bestMoveSan} | лучшая линия=${m.pvSan} | опровержение=${m.refutationSan || '-'} | базовая_мысль=${m.aiNote || '-'}`;
+      return `ply=${m.ply} | ${m.moveNumber}${m.color === 'w' ? '.' : '...'} ${m.san} ${side} ${who} | качество=${m.quality}${tag} | оценка до=${(m.evalBefore / 100).toFixed(1)}, после=${(m.evalAfter / 100).toFixed(1)} | лучше=${m.bestMoveSan} | лучшая линия=${m.pvSan} | опровержение=${m.refutationSan || '-'} | факт_анализа=${m.aiNote || '-'}`;
     })
     .join('\n');
 
@@ -289,7 +301,7 @@ ${movesBlock}
 {
   "summary": "2 живых предложения об итоге партии по-человечески",
   "notes": {
-    "<ply>": "1–2 коротких человеческих предложения в стиле Chess.com Coach: ЧТО именно висит / какая угроза / почему лучший ход сильнее. Запрещены общие фразы вроде 'позиция ухудшилась' или 'потеря N пешки' без конкретики фигур и полей!"
+    "<ply>": "1–2 коротких предложения в стиле Chess.com Game Review Coach: (1) какая именно фигура/поле под боем, вилкой или матом, опираясь на факт_анализа и опровержение, И (2) что конкретно делал лучший ход. Запрещены расплывчатые фразы и противоречия фактам!"
   },
   "coachReview": {
     "praise": "1 живое предложение-похвала за конкретный удачный ход пользователя",

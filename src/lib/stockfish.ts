@@ -11,7 +11,7 @@ import type {
 } from '../types';
 import { classifyUserMistakeTag, explainMoveChessCom } from './moveCoach';
 
-export const CURRENT_REPORT_VERSION = 5;
+export const CURRENT_REPORT_VERSION = 6;
 
 /**
  * Expected Points (0..1) on the standard 400cp logistic Elo scale (Chess.com CAPS2).
@@ -534,11 +534,15 @@ export async function analyzeGameWithStockfish(
     };
 
     const mistakeTag = classifyUserMistakeTag(baseMove, game);
+    const prevH = i > 0 ? history[i - 1] : undefined;
+    const prevMove = prevH
+      ? { to: prevH.to, captured: Boolean(prevH.captured), san: prevH.san }
+      : undefined;
 
     analyzedMoves.push({
       ...baseMove,
       mistakeTag,
-      aiNote: explainMoveChessCom({ ...baseMove, mistakeTag }, game),
+      aiNote: explainMoveChessCom({ ...baseMove, mistakeTag }, game, prevMove),
     });
   }
 
